@@ -26,8 +26,12 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/qual-runs.md — verdict, preflight, run execution and GraphQL,
   equivalence classes, qualification manifest (§4h, §4g, §4f, §4e, §4d).
 - docs/agents/qual-registry.md — survey, qualification registry, inventory contract (§4c, §4b, §4a).
+- docs/agents/gateway.md — refusal reasons and counts, the image's signature support,
+  internal doors, the listing door, the EV refusal fixture (§4o-1, §4o-2, §4o-4, §4o-6, §4k-1).
+- docs/agents/broker.md — ticket identity, unminted posture, as-of readers (§4o, §4o-3, §4o-5).
+- docs/agents/release-images.md — build-containers.yml, image record, chart on the release (§8).
 - docs/agents/full-guide.md — the full former guide. Search it by keyword
-  (restate, otel, dlt, gateway, chart) and read only the matching part.
+  (restate, otel, dlt, documents) and read only the matching part.
 - Comments citing "AGENTS.md" with a section number (§4l, section 6) mean the
   guide whose line above lists that section, else full-guide.md. Two sections
   are numbered 4a: one is OTel, one is the inventory contract.
