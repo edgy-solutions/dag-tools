@@ -34,8 +34,11 @@ ruling has a date and an author, which a guidance bullet does not carry.
 Work on the central gateway, the domain broker and the release images is taken
 directly by this seat rather than proposed and queued. Chris merges.
 
-**What it changed:** a seat is not a lane. Work done under it carries no `Lane:`
-trailer, and a branch does not wait on a lane assignment before starting.
+**What it changed:** a seat is not a lane, and a branch does not wait on a lane
+assignment before starting. The hook and the CI check
+(`scripts/check_lane_trailers.py`) decide which commits need a `Lane:` trailer;
+this entry does not. *(Corrected 2026-12-01, Chris: it said that work under a
+seat carries no trailer.)*
 
 **Where it is written:** here only. It governs process, not code, so no guidance
 bullet corresponds to it.
