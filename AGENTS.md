@@ -5,8 +5,8 @@ docs/agents/, one file per area, and add one line to the index below.
 
 ## Before you change code
 1. Read only the guide for the area you are touching (index below).
-2. Do NOT read README.md, llms.txt, .cursorrules, CHANGELOG.md or
-   docs/agents/full-guide.md in full. Search them for what you need.
+2. Do NOT read README.md, llms.txt, .cursorrules or CHANGELOG.md in full.
+   Search them for what you need.
 3. Never read a previous session's transcript. Ask Chris a specific question.
 
 ## Rules that always apply
@@ -35,8 +35,13 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p).
 - docs/agents/systemlink.md — Test Monitor source kind, measurements, mfg_trace (§4q, §4r).
 - docs/agents/documents.md — document profiling, mapping, DocumentTablesComponent (§4s).
-- docs/agents/full-guide.md — the full former guide. Search it by keyword
-  (classification, warehouse, contract, audit, dbt) and read only the matching part.
+- docs/agents/classification.md — the dimensions file, asset of record, propagation (§4l, §4n).
+- docs/agents/warehouse-source.md — labelling rules, WarehouseSourceComponent (§4m).
+- docs/agents/audit.md — ReadAuditComponent, TaggedWarehouseComponent (§4j).
+- docs/agents/contract-mapping.md — ContractMappingComponent (§4k).
+- docs/agents/dbt-datahub.md — CustomDbtProjectComponent (§4i).
+- docs/agents/repo-rules.md — reuse, components, configuration, backwards compatibility,
+  which docs move together (§1, §2, §5, §6, §7).
 - Comments citing "AGENTS.md" with a section number (§4l, section 6) mean the
-  guide whose line above lists that section, else full-guide.md. Two sections
+  guide whose line above lists that section. Two sections
   are numbered 4a: one is OTel, one is the inventory contract.
