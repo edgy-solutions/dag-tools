@@ -43,6 +43,31 @@ it back are named.
   is there so that this sweep can still fail. The image resolves the same set it did before.
   No signature, export or default changes.
 
+- **A dlt destination's credentials carry the fields their own class declares, so a MinIO or
+  Azure asset key names its server again.** `config_to_credentials` set the parts of a
+  connection string as attributes and put every other key in `creds.query`, which only a
+  connection-string class reads. On `AwsCredentials`, `AzureCredentials` and
+  `DatabricksCredentials` the declared fields therefore stayed `None`, and those fields are
+  where the asset key's prefix comes from. A MinIO staging asset was keyed
+  `dlt/<bucket>/...` while the next pipeline, which names its upstream in configuration,
+  depended on `dlt/<server>/<bucket>/...`, so the two assets were never joined. It also wrote
+  the raw `drivername` back over the resolved one, so `databricks` over Azure storage was
+  built as a Databricks destination with no account, container or path in its keys.
+  **Asset keys move.** A staging asset on an S3-compatible store with a dotted endpoint host
+  gains the host's first label, and a `databricks`-over-Azure asset gains account, container
+  and first path, so either starts a new history in Dagster under the new key. ClickHouse,
+  Snowflake, SQL Server and DB2 keys do not change. **Behaviour that used to be dropped is now
+  applied:** a `databricks` config with `server_hostname` builds (it raised on an empty one);
+  `drivername: postgres` builds a postgres destination (it fell back to filesystem, so data
+  landed somewhere else); ClickHouse's `http_port` and an integer `secure` are honoured (the
+  defaults won). Under `dagster dev` two of the environment variable names derived from the
+  driver change with it: `DESTINATION__FILESYSTEM__...` for `databricks` over Azure and
+  `DESTINATION__POSTGRESQL__...` for `postgres`. Two limits are unchanged: an endpoint host
+  with no dot still adds no server to the key, and the Azure host is read as written in
+  `bucket_url`. `test_dlt_credential_fields.py` builds each key through the code the asset and
+  the dev loop share, and `test_control_the_old_loop_loses_the_server` replays the old one. No
+  signature, export or default changes.
+
 ### Removed
 
 - **The central gateway's unused directory-check payload.** `topaz_decision` built a second,

@@ -114,10 +114,11 @@ def get_destination(credentials: Any, config: Dict[str, Any] = None, vars: Dict[
     # `config` with every other one. It used to be read off the credentials
     # object as `credentials.staging`, and no credentials object this library can
     # build has ever carried that attribute: `config_to_credentials` setattrs
-    # only the names in its own STANDARD_ATTRS and routes everything else into
-    # `creds.query`, and dlt's own SnowflakeCredentials declares no such field
-    # (measured at 1.30.0; `staging_dataset_name_layout` is a field of the
-    # CLIENT configuration, which is what `**config` feeds). So the snowflake arm
+    # the connection parts and the fields the credentials class declares, and
+    # routes everything else into `creds.query`, and dlt's own
+    # SnowflakeCredentials declares no such field (measured at 1.30.0;
+    # `staging_dataset_name_layout` is a field of the CLIENT configuration, which
+    # is what `**config` feeds). So the snowflake arm
     # raised AttributeError on every call it ever received -- which the `except`
     # below then swallowed, handing back a FILESYSTEM destination. Nothing could
     # reach it until 0.19.x anyway, because the name `SnowflakeCredentials` was
