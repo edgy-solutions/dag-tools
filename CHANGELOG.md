@@ -10,6 +10,17 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Added
+
+- **`program_b_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
+  `ev_fixture` when `DAG_TOOLS_DEMO_MODE` is on, so a reader that compares versions has rows to read.
+  The release does not materialize it and nobody is granted it. The steps that publish it are in
+  `docs/plans/program-b-versions-sandbox.md`. New module-level asset and constants in
+  `mesh_demo_assets`; no existing signature, export or default changes. A deployment with demo mode on
+  gains one asset; with it off, nothing changes.
+
 ## 0.21.0 — 2026-12-01
 
 Cut at `3cb00e6`. The release that adds Airbyte (#177) and Databricks (#182) as components, and

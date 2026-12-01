@@ -185,6 +185,55 @@ def ev_fixture(context):
     return df
 
 
+# One row per control account, version and period. ``version`` says which set of
+# figures an amount belongs to, so an amount may be summed within one version and
+# never across them: the versions are rival statements of the same work, not parts
+# of it. They do not cover the same accounts, on purpose: one account is stated in
+# a single version and one is missing from a version, which is what a reader
+# comparing two versions has to handle. That ``version`` is a declared dimension
+# is the consumer's contract's business, and this module does not know it.
+PROGRAM_B_VERSIONS_CSV = Path(__file__).parent / "demo_data" / "program_b_versions.csv"
+PROGRAM_B_VERSIONS_STRING_COLUMNS: Tuple[str, ...] = (
+    "program_id",
+    "wbs_2",
+    "wbs_3",
+    "wbs_4",
+    "wbs_5",
+    "control_account",
+    "period",
+    "version",
+)
+PROGRAM_B_VERSIONS_FLOAT_COLUMNS: Tuple[str, ...] = ("amount",)
+
+
+@asset(
+    name="program_b_versions",
+    group_name="mesh_demo",
+    io_manager_key="mesh_demo_io",
+    description=(
+        "Synthetic amounts in several versions, for exercising a governed read "
+        "that compares versions. Not a real program's figures."
+    ),
+)
+def program_b_versions(context):
+    """Materialize the synthetic versioned amounts as parquet."""
+    import polars as pl
+
+    df = pl.read_csv(
+        PROGRAM_B_VERSIONS_CSV,
+        schema_overrides={
+            **{c: pl.String for c in PROGRAM_B_VERSIONS_STRING_COLUMNS},
+            **{c: pl.Float64 for c in PROGRAM_B_VERSIONS_FLOAT_COLUMNS},
+        },
+    )
+    context.log.info(
+        "program_b_versions materialized: %d rows, %d columns",
+        df.height,
+        df.width,
+    )
+    return df
+
+
 def build_mesh_demo_io_manager() -> ConfigurableArrowIOManager:
     """The producer IO manager every synthetic demo surface writes through.
 
@@ -247,6 +296,6 @@ def build_demo_defs() -> Definitions:
     ``build_mesh_demo_io_manager``.
     """
     return Definitions(
-        assets=[mesh_demo_customers, ev_fixture],
+        assets=[mesh_demo_customers, ev_fixture, program_b_versions],
         resources={"mesh_demo_io": build_mesh_demo_io_manager()},
     )
