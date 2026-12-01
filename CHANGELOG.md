@@ -14,6 +14,12 @@ it back are named.
 
 ### Added
 
+- **`program_b_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
+  `ev_fixture` when `DAG_TOOLS_DEMO_MODE` is on, so a reader that compares versions has rows to read.
+  The release does not materialize it and nobody is granted it. The steps that publish it are in
+  `docs/plans/program-b-versions-sandbox.md`. New module-level asset and constants in
+  `mesh_demo_assets`; no existing signature, export or default changes. A deployment with demo mode on
+  gains one asset; with it off, nothing changes.
 - **`CustomDbtProjectComponent` sets an IO manager per project and loads from a hand-written
   `Definitions`.** `io_manager_key` names the IO manager that reads a project's tables.
   `build_dbt_defs(attributes, base_dir)` takes the component's YAML attributes as a mapping and needs
