@@ -6,6 +6,8 @@ description: Coding standards and technology stack rules for the dag-tools commo
 
 This project serves as the central hub for common Dagster utilities, resources, I/O managers, sensors, and asset wrappers used across our external repositories.
 
+Start from the index in `AGENTS.md`, read the guide for the area you are touching, and search this file by heading instead of reading it whole.
+
 ## 1. Dependency Management (`uv`)
 - **Rule**: NEVER use `pip`, `poetry`, or `conda` directly. 
 - **Tool**: Always use `uv` for all environment and dependency management.
@@ -166,8 +168,8 @@ This project serves as the central hub for common Dagster utilities, resources, 
 - **`co_upgrade_risks` filters the Dagster family.** `compute_co_upgrade_risks` excludes anything matching `dagster*` from the diff because those are the explicit upgrade target. When extending the diff (e.g. to allowlist additional libraries), keep this filter in `dag_tools/qual/qualify/risks.py`, not scattered through callers.
 - **YAML aliases match the recipe sample.** `CoUpgradeRisk` uses `from`/`to` aliases (not `from_version`/`to_version`) so the on-disk YAML matches what operators read in `docs/RECIPE.md`. Always serialize with `by_alias=True`.
 
-## 4d. Read the Recipe before changing the qualification system
-- The full spec for `dag_tools/qual/` (and the shared `dag_tools/inventory/` contract it depends on) lives in [`docs/RECIPE.md`](docs/RECIPE.md). It contains the ADRs (why the registry is separate from the gateway; why schema discipline replaces a package split; why FQN+MRO classification beats substring matching; etc.) and a table of regression tests that guard recipe invariants. Read it before changing publisher control flow, layout helpers, or schema fields.
+## 4d. Search the Recipe before changing the qualification system
+- The full spec for `dag_tools/qual/` (and the shared `dag_tools/inventory/` contract it depends on) lives in [`docs/RECIPE.md`](docs/RECIPE.md). It contains the ADRs (why the registry is separate from the gateway; why schema discipline replaces a package split; why FQN+MRO classification beats substring matching; etc.) and a table of regression tests that guard recipe invariants. Search it for the part you are changing (publisher control flow, layout helpers, schema fields) and read that part, not the whole file.
 
 ## 4c. Survey (`dag_tools.qual.survey`)
 - **Load failure means publish nothing.** `run_survey` refuses to write to the registry if any code location fails to load. This is THE recipe invariant for Phase 1 — the registry must never contain an inventory for code that doesn't load. The test `test_run_survey_refuses_to_publish_when_load_fails` enforces it; if you change publisher control flow, that test will tell you.

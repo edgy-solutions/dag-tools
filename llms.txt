@@ -1,5 +1,5 @@
 # dag_tools Project Context
-This document provides high-level context for AI tools and agents exploring this repository.
+This document provides high-level context for AI tools and agents exploring this repository. Start from the index in `AGENTS.md`, read the guide for the area you are touching, and search this file instead of reading it whole.
 
 ## Domain
 `dag_tools` is the foundational, shared library for all of our Dagster data engineering projects. It does not run specific ETL pipelines itself. Instead, it provides the generalized infrastructure that other projects (like `pub-tools`) rely upon.
@@ -52,7 +52,7 @@ This repository contains:
 9.  **Federated Zero-Trust Data Mesh**: We implement a unified data mesh using DataHub URNs. The **Central Gateway** verifies Keycloak JWTs via Topaz AuthZ. The **Domain Broker** maps URNs to physical storage and mints temporary STS tickets. The **Cortex Data Client** uses Polars to fetch data natively. The **Cortex Polars IO Manager** forces Dagster to use this same client via M2M OAuth2, achieving 100% code portability between Jupyter and production.
 10. **The "Holy Trinity" Pattern**: Our standard for complex integrations involves **dlt** (Extraction), **dbt** (Transformation into a stateful Outbox), and **Restate** (Durable Triggering).
 
-**Full spec for the qualification system**: `docs/RECIPE.md` contains the recipe, the ADRs (why share code not service; why schema discipline replaces package split; FQN+MRO over substring), the regression-test guard rail table, and the implementation-status matrix.
+**Full spec for the qualification system**: `docs/RECIPE.md` contains the recipe, the ADRs (why share code not service; why schema discipline replaces package split; FQN+MRO over substring), the regression-test guard rail table, and the implementation-status matrix. Search it for the part you need.
 ## Component API (Dagster 1.12 GA)
 All custom components inherit from `dagster.components.Component`, `dagster.components.resolved.base.Resolvable`, and `dagster.components.resolved.model.Model`. Key rules:
 - **No `ComponentSchema`** — schemas are plain `pydantic.BaseModel` or use `Model` directly on the component class.
