@@ -14,3 +14,4 @@
 - **An unset `{env: X}` takes the field's default.** Reading it as false would silently turn `assets_as_sources` off.
 - **Attributes and spec fields are one set, with the same defaults.** Two tests hold them equal; add a field to both.
 - **`build_defs` accepts `None`.** A hand-written `Definitions` calls it, or `build_airbyte_project`, without a load context.
+- **Every physical table is registered with `AssetNormalizationRegistry`.** That is how a dbt source finds the asset that fills it when a prefix makes the two names differ. An emitted asset wins over an excluded one for the same table. Regression: `test_a_dbt_source_is_the_asset_that_fills_its_table`.

@@ -37,6 +37,7 @@ from dag_tools.components.airbyte import catalog as catalog_module
 from dag_tools.components.airbyte import client as client_module
 from dag_tools.io_managers.sql import SQLIOManager
 from dag_tools.utils.credentials import get_credentials
+from dag_tools.utils.translation_registry import AssetNormalizationRegistry
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "airbyte"
 KEY = dg.AssetKey(["airbyte", "raw", "lake", "landing", "shop_", "orders"])
@@ -131,6 +132,7 @@ def airbyte(monkeypatch: pytest.MonkeyPatch) -> FakeAirbyte:
     monkeypatch.setattr(requests, "request", fake)
     monkeypatch.setattr(client_module.time, "sleep", lambda _s: None)
     monkeypatch.setattr(catalog_module, "_KNOWN_SOURCES", {})
+    monkeypatch.setattr(AssetNormalizationRegistry, "_TABLES", {})
     return fake
 
 
@@ -560,6 +562,42 @@ def test_the_manager_uses_the_airbyte_resolver(airbyte):
     config = project().resources["shop_lake"].config.model_copy(update={"password": "p"})
     assert SQLIOManager(config)._get_source_fn is resolve_source
     assert config.schema_ == "landing"
+
+
+def dbt_source(schema: Optional[str], table: str, database: Optional[str] = "lake") -> List[str]:
+    node = {"resource_type": "source", "source_name": "s", "database": database, "schema": schema, "identifier": table}
+    return list(AssetNormalizationRegistry.apply(node).path)
+
+
+def test_a_dbt_source_is_the_asset_that_fills_its_table(airbyte):
+    """The prefix is a segment of the key, and only part of the table's name."""
+    project()
+    assert dbt_source("landing", "_airbyte_raw_shop_orders") == list(KEY.path)
+    # A final table no connection writes is nobody's asset.
+    assert dbt_source("landing", "shop_orders") == ["lake", "landing", "shop_orders"]
+
+
+def test_a_dbt_source_of_final_tables_is_the_asset_that_fills_them(airbyte):
+    project(final_tables=True)
+    final = ["airbyte", "lake", "landing", "shop_", "orders"]
+    assert dbt_source("landing", "shop_orders") == final
+    assert dbt_source("landing", "_airbyte_raw_shop_orders") == final
+
+
+def test_a_dbt_source_without_a_schema_level_names_the_database_as_its_schema(airbyte):
+    airbyte.destinations["pg"] = {"destinationName": "MySQL", "connectionConfiguration": {
+        "host": "h", "port": 3306, "database": "shop", "username": "u"}}
+    (asset,) = [a for a in project().assets if a.key.path[-1] == "orders"]
+    assert dbt_source("shop", "_airbyte_raw_shop_orders", database=None) == list(asset.key.path)
+
+
+def test_an_emitted_asset_wins_over_an_excluded_one_for_the_same_table(airbyte):
+    airbyte.connections = [
+        connection("c1", "Kept", [stream("a_b")]),
+        connection("c2", "Left out", [stream("b")], prefix="a_"),
+    ]
+    project(exclusions=["Left out"])
+    assert dbt_source("landing", "_airbyte_raw_a_b") == ["airbyte", "raw", "lake", "landing", "a_b"]
 
 
 # -- API client -------------------------------------------------------------
