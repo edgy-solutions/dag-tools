@@ -14,6 +14,12 @@ it back are named.
 
 ### Added
 
+- **`DatabricksTaskComponent`: Databricks notebooks, scripts and other tasks as assets.** Each entry of
+  `tasks` is an asset that a one-time Databricks run materializes, in a Dagster Pipes session over DBFS
+  or a Unity Catalog volume. `build_databricks_defs(attributes)` gives the same definitions to a
+  hand-written `Definitions`. New exports in `dag_tools.components.databricks_task` and
+  `dag_tools.DatabricksTaskComponent`; the `orchestrator` extra names `databricks-sdk`, which
+  `dlt[databricks]` already installed. No existing signature, export or default changes.
 - **`CustomDbtProjectComponent` sets an IO manager per project and loads from a hand-written
   `Definitions`.** `io_manager_key` names the IO manager that reads a project's tables.
   `build_dbt_defs(attributes, base_dir)` takes the component's YAML attributes as a mapping and needs

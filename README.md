@@ -941,6 +941,51 @@ attributes:
 
 A hand-written `Definitions` can call `build_airbyte_project(AirbyteSpec.from_config(block))` and use its `.assets` and `.resources`; `from_config` accepts an `airbyte: {config: {...}}` block from a config file. Every field is in [`examples/airbyte`](examples/airbyte).
 
+### 21. Databricks tasks (`DatabricksTaskComponent`)
+
+`DatabricksTaskComponent` makes each Databricks task an asset. Materializing it submits a one-time run and waits for it.
+
+```yaml
+type: dag_tools.DatabricksTaskComponent
+attributes:
+  workspace:                       # any WorkspaceClient argument; leave it out for the SDK's own login
+    host: {env: DATABRICKS_HOST}   # read when a run starts
+    token: {env: DATABRICKS_TOKEN}
+  cluster_id: 0101-000000-abcdefgh
+  pipes_root: dbfs:/tmp            # or /Volumes/<catalog>/<schema>/<volume>; null: no Pipes
+  tasks:
+    - asset:
+        key: ml/plant/scores
+        deps: [dlt/plant/stage/history]
+        kinds: [mlflow]            # "databricks" is added
+      notebook_path: /Workspace/Shared/scores
+      parameters: {full: false}    # widget values
+      extras: {threshold: 0.8}     # through Pipes
+    - asset: {key: ml/plant/report}
+      task:                        # any other task, in the Jobs API's own words
+        sql_task: {warehouse_id: abc, file: {path: /Workspace/Shared/report.sql}}
+```
+
+- **Pipes:** notebooks, Python scripts and wheels run in a Dagster Pipes session. A notebook joins it like this, with the `PipesUnityCatalogVolumes...` classes instead when `pipes_root` is under `/Volumes`:
+
+  ```python
+  from dagster_pipes import PipesDatabricksNotebookWidgetsParamsLoader, PipesDbfsContextLoader, PipesDbfsMessageWriter, open_dagster_pipes
+
+  with open_dagster_pipes(
+      params_loader=PipesDatabricksNotebookWidgetsParamsLoader(dbutils.widgets),
+      context_loader=PipesDbfsContextLoader(),
+      message_writer=PipesDbfsMessageWriter(),
+  ) as pipes:
+      pipes.report_asset_materialization(metadata={"rows": 3})
+  ```
+
+  A script or wheel uses `PipesCliArgsParamsLoader()`. Code that never opens Pipes still materializes its asset.
+- **Compute:** `cluster_id`, or `task.new_cluster`. With neither, a notebook is serverless and needs a `/Volumes` root. `libraries` applies to clusters and defaults to `dagster-pipes`.
+- **Endings:** a run that does not succeed fails the asset with the task's own error and the run's URL. A Dagster run that is stopped cancels the Databricks run.
+- **Requests:** `task` and `submit` are sent as written. Braces that are Databricks' own (`{{job.run_id}}`) go inside `{% raw %}...{% endraw %}`.
+
+A hand-written `Definitions` can call `build_databricks_defs(attributes)` from `dag_tools.components.databricks_task` with the same attributes as a mapping.
+
 ## Setup & Development
 
 This project targets **Dagster 1.12+ (core)** / **0.28+ (libraries)**. We use `uv` for all dependency management.

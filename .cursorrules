@@ -226,6 +226,12 @@ Start from the index in `AGENTS.md`, read the guide for the area you are touchin
 - **Never retry `/connections/sync`.** A lost response would start a second sync.
 - **Add a field to both `AirbyteComponent` and `AirbyteSpec`**, with the same default.
 
+## 4u. Databricks tasks (`dag_tools.components.databricks_task`)
+- **No `dagster-databricks`.** It caps `databricks-sdk` below what `dlt[databricks]` installs. The Pipes transport is ours, on Dagster core.
+- **`task` and `submit` reach the API unparsed.** Never pass them through the SDK's `from_dict`, which drops unknown fields.
+- **A run we stop waiting for is cancelled, and the reason re-raised.** An interrupted step never materializes.
+- **The login is read when a run starts**, and an unset variable is an error.
+
 ## 5. Dagster Component API Pattern (1.12 GA)
 - **Rule**: All custom components MUST use the triple-inheritance pattern: `class MyComponent(Component, Resolvable, Model)`.
 - **Imports**: `from dagster.components import Component, ComponentLoadContext` and `from dagster.components.resolved.base import Resolvable` and `from dagster.components.resolved.model import Model`.

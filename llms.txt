@@ -54,6 +54,12 @@ This repository contains:
   - **Credentials:** environment variable name templates (`credentials`), bound when a run starts.
   - **Python:** `build_airbyte_project(AirbyteSpec.from_config(block))` gives `.assets`, `.resources` and lookups.
 
+7l. **Databricks (`DatabricksTaskComponent`)**: Each Databricks task is an asset, materialized by a one-time run.
+  - **Tasks:** `notebook_path` with `parameters`, or any Jobs API task under `task`; `submit` for the run itself. Both are sent as written.
+  - **Pipes:** over DBFS (default) or a Unity Catalog volume (`pipes_root: /Volumes/...`); `null` turns it off. No `dagster-databricks`.
+  - **Login:** `workspace` holds `WorkspaceClient` arguments; `{env: NAME}` is read when a run starts.
+  - **Python:** `build_databricks_defs(attributes)`.
+
 8.  **Control Plane vs. Data Plane Architecture**: The project is split into a Control Plane (Dagster orchestrator, Central Gateway, Domain Broker) and a Data Plane (Restate workers, Cortex Data Client). Restate workers run a single shared image (`Dockerfile.restate-worker`, published by CI). Its env-driven entrypoint `dag_tools.restate_handlers.serve` selects which handlers to host via `RESTATE_SERVICES` and self-registers with Restate on startup — consumers deploy the image and configure it purely through environment variables rather than writing bespoke entrypoints.
 9.  **Federated Zero-Trust Data Mesh**: We implement a unified data mesh using DataHub URNs. The **Central Gateway** verifies Keycloak JWTs via Topaz AuthZ. The **Domain Broker** maps URNs to physical storage and mints temporary STS tickets. The **Cortex Data Client** uses Polars to fetch data natively. The **Cortex Polars IO Manager** forces Dagster to use this same client via M2M OAuth2, achieving 100% code portability between Jupyter and production.
 10. **The "Holy Trinity" Pattern**: Our standard for complex integrations involves **dlt** (Extraction), **dbt** (Transformation into a stateful Outbox), and **Restate** (Durable Triggering).
