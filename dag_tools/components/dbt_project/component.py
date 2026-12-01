@@ -4,15 +4,18 @@ import shutil
 import yaml
 from pathlib import Path
 from dataclasses import dataclass
+from functools import cached_property
 from subprocess import Popen, PIPE, STDOUT
-from typing import Annotated, Any, Dict, Iterator, Mapping, Optional
+from types import SimpleNamespace
+from typing import Annotated, Any, Dict, Iterator, List, Mapping, Optional, Union
 
 import dagster as dg
 from dagster import AssetExecutionContext, EnvVar
+from dagster.components import ResolutionContext
 from dagster.components.resolved.model import Resolver
 from dagster_dbt import DbtCliResource, DbtProjectComponent
 
-from dag_tools.utils.translation_registry import AssetNormalizationRegistry
+from dag_tools.components.dbt_project.translator import NormalizingDbtTranslator
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +23,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class CustomDbtProjectComponent(DbtProjectComponent):
     """A custom DbtProjectComponent that executes Datahub lineage ingestion
-    and applies standardized prefix stripping."""
+    and applies standardized prefix stripping to every key and its upstreams."""
 
     datahub_config: Annotated[
         Optional[Dict[str, Any]],
@@ -48,6 +51,38 @@ class CustomDbtProjectComponent(DbtProjectComponent):
         str, Resolver.default(description="Fallback memory request when the prefix's "
                                           "<PREFIX>_MEM_REQUEST env var is unset.")
     ] = "1Gi"
+    io_manager_key: Annotated[
+        Optional[str],
+        Resolver.default(description=(
+            "The IO manager that reads this project's tables when a Python asset takes one as "
+            "input. dbt writes them itself. The resource has to exist in the same Definitions."
+        ))
+    ] = None
+
+    def build_defs(self, context: Optional[dg.ComponentLoadContext]) -> dg.Definitions:
+        """``context`` may be ``None``, for a hand-written ``Definitions``."""
+        build = getattr(self, "build_defs_from_state", None)
+        if context is not None or build is None:
+            return super().build_defs(context)
+        # Without a component tree there is no state to keep, only the project on disk.
+        if self.prepare_if_dev:
+            self.dbt_project.prepare_if_dev()
+        return build(SimpleNamespace(resolution_context=ResolutionContext.default()), None)
+
+    @cached_property
+    def _normalizing_translator(self) -> NormalizingDbtTranslator:
+        return NormalizingDbtTranslator(self.translation_settings, self.io_manager_key)
+
+    @cached_property
+    def translator(self) -> Any:
+        base = super().translator
+        if hasattr(DbtProjectComponent, "get_asset_spec"):
+            return base  # it asks get_asset_spec, below
+        return NormalizingDbtTranslator(base.settings, self.io_manager_key, self.translation)
+
+    def get_cli_args(self, context: AssetExecutionContext) -> List[str]:
+        base = getattr(super(), "get_cli_args", None)
+        return base(context) if base else ["build"]
 
     def _get_op_spec(self, project: Any) -> Any:
         """Inject env-prefix-resolved k8s resources into the @dbt_assets op
@@ -91,13 +126,7 @@ class CustomDbtProjectComponent(DbtProjectComponent):
         self, manifest: Mapping[str, Any], unique_id: str, project: Any
     ) -> dg.AssetSpec:
         """Override to inject our custom AssetKey translation rules natively into Dagster."""
-        base_spec = super().get_asset_spec(manifest, unique_id, project)
-        node_info = self.get_resource_props(manifest, unique_id)
-        
-        # Apply the centralized registration normalizations
-        new_key = AssetNormalizationRegistry.apply(node_info)
-        
-        return base_spec.replace_attributes(key=new_key)
+        return self._normalizing_translator.get_asset_spec(manifest, unique_id, project)
 
     def execute(self, context: AssetExecutionContext, dbt: DbtCliResource) -> Iterator:
         """Override to inject the datahub publishing step during the dbt build."""
@@ -222,3 +251,30 @@ class CustomDbtProjectComponent(DbtProjectComponent):
                 
         except Exception as e:
             context.log.error(f"Failed to publish to DataHub: {e}")
+
+
+def build_dbt_component(
+    attributes: Mapping[str, Any], base_dir: Optional[Union[str, Path]] = None
+) -> CustomDbtProjectComponent:
+    """The component its YAML ``attributes`` describe. Relative paths are taken from ``base_dir``."""
+    attrs = {k: v for k, v in attributes.items() if v is not None}
+    if base_dir is not None:
+        attrs["project"] = _anchored(attrs.get("project"), Path(base_dir))
+    return CustomDbtProjectComponent.resolve_from_dict(attrs)
+
+
+def build_dbt_defs(
+    attributes: Mapping[str, Any], base_dir: Optional[Union[str, Path]] = None
+) -> dg.Definitions:
+    """The definitions for one project; the component's body, callable from Python."""
+    return build_dbt_component(attributes, base_dir).build_defs(None)
+
+
+def _anchored(project: Any, base: Path) -> Any:
+    if isinstance(project, str):
+        return str(base / project)
+    if isinstance(project, Mapping) and project.get("project_dir"):
+        # dbt reads a relative profiles_dir from the working directory.
+        paths = {k: str(base / project[k]) for k in ("project_dir", "profiles_dir") if project.get(k)}
+        return {**project, **paths}
+    return project

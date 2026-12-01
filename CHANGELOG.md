@@ -14,6 +14,16 @@ it back are named.
 
 ### Added
 
+- **`CustomDbtProjectComponent` sets an IO manager per project and loads from a hand-written
+  `Definitions`.** `io_manager_key` names the IO manager that reads a project's tables.
+  `build_dbt_defs(attributes, base_dir)` takes the component's YAML attributes as a mapping and needs
+  no component tree; `build_dbt_component` returns the component itself. `build_defs` accepts `None` in
+  place of a context. New field, default `None`; new exports in `dag_tools.components.dbt_project`;
+  no existing signature or default changes.
+- **`AssetNormalizationRegistry.register_table` names the asset that fills a physical table.**
+  `AirbyteComponent` registers every table it knows, so a dbt source over a connection with a table
+  prefix joins the Airbyte asset. The Airbyte component has to load before the dbt one. New export
+  only. A dbt source whose table is registered takes that key instead of the one the prefix rules give.
 - **`AirbyteComponent`: an Airbyte server's streams as assets, with an IO manager per
   connection.** All of it is set in YAML: the API connection, the selection, the destination types, the
   credential variable names and whether the assets are external or run the sync. The API is read when the
@@ -41,6 +51,15 @@ it back are named.
 
 ### Fixed
 
+- **`CustomDbtProjectComponent` names a model's upstreams the way it names the models.** Only a node's
+  own key went through `AssetNormalizationRegistry`; its dependencies kept dagster-dbt's default names,
+  so the lineage between two models, and from a model to its sources, pointed at assets that do not
+  exist. Dependency edges change; asset keys do not. On dagster-dbt 0.26 no key was normalised at all,
+  so there both change, and `execute` with `datahub_config` no longer fails for want of
+  `get_cli_args`. No signature, export or default changes.
+- **`AssetNormalizationRegistry.apply` no longer alters the rule it applies.** It appended the database,
+  schema and table of each source to the registered prefix, so every later source of that kind carried
+  the earlier ones in its key. Affected source keys change. No signature, export or default changes.
 - **`pip install "dag-tools[broker]"` alone can now import the Arrow, Delta and S3 IO
   managers.** The `broker` extra already named those three modules as consumers and declared
   `s3fs`, `fsspec` and `universal-pathlib` for them. But they also import `dagster`,

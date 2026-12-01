@@ -8,6 +8,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from dag_tools.components.airbyte.client import AirbyteSnapshot, ConnectionSnapshot, StreamSnapshot
 from dag_tools.components.airbyte.schema import AirbyteSpec, DestinationBlock
+from dag_tools.utils.translation_registry import AssetNormalizationRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ class Table:
     """Every path this table's credentials answer to (the final and the raw spelling)."""
     table: str
     sources: Dict[Path, str] = field(hash=False, default_factory=dict)
+    relations: Tuple[Tuple[str, str, str], ...] = ()
+    """The physical ``(database, schema, table)`` names the stream is written to."""
 
     @property
     def source(self) -> str:
@@ -121,7 +124,11 @@ def _table(spec: AirbyteSpec, connection: ConnectionSnapshot, stream: StreamSnap
     if normalized:
         path = _path(spec, connection, stream, schema, normalized=True)
         sources[path] = f"{dot}{final}"
-    return Table(stream=stream, path=path, lookup_paths=tuple(sources), table=final, sources=sources)
+    database = (connection.destination.database or "") if schema else ""
+    names = [f"{RAW_TABLE_PREFIX}{final}"] + ([final] if normalized else [])
+    relations = tuple((database, qualifier or "", name) for name in names)
+    return Table(stream=stream, path=path, lookup_paths=tuple(sources), table=final, sources=sources,
+                 relations=relations)
 
 
 class Catalog:
@@ -173,6 +180,11 @@ class Catalog:
         for connection in self.connections.values():
             for table in connection.tables:
                 _KNOWN_SOURCES.update(table.sources)
+        # The registry keeps the latest, so a connection that emits its assets goes last.
+        for connection in sorted(self.connections.values(), key=lambda c: c.emits_assets):
+            for table in connection.tables:
+                for relation in table.relations:
+                    AssetNormalizationRegistry.register_table(*relation, key=table.path)
 
     def emitted(self) -> List[Tuple[Connection, List[Table]]]:
         """Connections that emit assets, each asset key owned by exactly one."""
