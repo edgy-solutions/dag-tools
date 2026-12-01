@@ -14,6 +14,16 @@ it back are named.
 
 ### Added
 
+- **`AirbyteComponent`: an Airbyte server's streams as assets, with an IO manager per
+  connection.** All of it is set in YAML: the API connection, the selection, the destination types, the
+  credential variable names and whether the assets are external or run the sync. The API is read when the
+  code location loads and runs reuse that reading, so a run does not need Airbyte to be up.
+  Nothing secret is in the stored reading, and passwords are read from the environment when a run
+  starts. `AirbyteSpec.from_config` accepts an `airbyte: {config: {...}}` block, and
+  `build_airbyte_project` gives its assets and resources to a hand-written `Definitions`. There is
+  no new dependency: the client is plain `requests`. Example in `examples/airbyte`, tests in
+  `test_airbyte_component.py`. New exports only (`dag_tools.AirbyteComponent` and
+  `dag_tools.components.airbyte`); no existing signature, export or default changes.
 - **`examples/mfg_trace/fixture/`: a template fixture that stands in for both sources the
   mfg_trace template needs (#148).** `python fixture/seed.py` builds one sqlite file with five
   relations and no warehouse, no credentials and no committed binary. Three of them are the

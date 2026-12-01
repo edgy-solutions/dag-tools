@@ -33,6 +33,7 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/restate.md — durable state machines, double-writes, worker deployment (§3, §4).
 - docs/agents/otel-api-sync.md — the engine, the component, sessions and concurrency (§4a).
 - docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p).
+- docs/agents/airbyte.md — AirbyteComponent, keys, credentials, recorded state (§4t).
 - docs/agents/systemlink.md — Test Monitor source kind, measurements, mfg_trace (§4q, §4r).
 - docs/agents/documents.md — document profiling, mapping, DocumentTablesComponent (§4s).
 - docs/agents/classification.md — the dimensions file, asset of record, propagation (§4l, §4n).
