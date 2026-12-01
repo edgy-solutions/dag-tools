@@ -21,7 +21,13 @@ docs/agents/, one file per area, and add one line to the index below.
 - Keep tool output small: one question per command, and cap long output.
 
 ## Index of area guides
+- docs/agents/qual-probes.md — probe status, probe runner, synthetic coverage (Q6),
+  IO round trip (Q2), synthetic probes (§4g-1, §4g0, §4g0a, §4g2, §4g1).
+- docs/agents/qual-runs.md — verdict, preflight, run execution and GraphQL,
+  equivalence classes, qualification manifest (§4h, §4g, §4f, §4e, §4d).
+- docs/agents/qual-registry.md — survey, qualification registry, inventory contract (§4c, §4b, §4a).
 - docs/agents/full-guide.md — the full former guide. Search it by keyword
-  (restate, otel, dlt, gateway, qual, chart) and read only the matching part.
-- Comments citing "AGENTS.md" with a section number (§4l, section 6) mean that
-  section of docs/agents/full-guide.md.
+  (restate, otel, dlt, gateway, chart) and read only the matching part.
+- Comments citing "AGENTS.md" with a section number (§4l, section 6) mean the
+  guide whose line above lists that section, else full-guide.md. Two sections
+  are numbered 4a: one is OTel, one is the inventory contract.
