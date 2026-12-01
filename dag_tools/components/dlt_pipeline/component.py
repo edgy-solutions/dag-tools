@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from dagster import AssetsDefinition, Definitions
 from dagster.components import Component, ComponentLoadContext
@@ -17,6 +17,35 @@ from dag_tools.asset_wrappers.row_filters import callback_for
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
 from .row_count_check import build_row_count_checks
 from .schedule import build_pipeline_schedule
+
+
+def _claim_names(
+    claimed: Dict[Tuple[str, str], Tuple[str, str]],
+    pipeline_key: str,
+    pipeline_name: str,
+    definitions: Iterable[Tuple[str, str]],
+) -> None:
+    """Refuse a definition name that an earlier pipeline of this component built.
+
+    Dagster refuses these too, but it names only the generated definition
+    (``dlt_p_main_asset``, ``p_schedule``) and never the YAML entries behind it.
+    Only names that were built are compared, so a component that loads today
+    still loads.
+    """
+    for kind, name in definitions:
+        owner, owner_name = claimed.setdefault(
+            (kind, name), (pipeline_key, pipeline_name)
+        )
+        if owner != pipeline_key:
+            named = (
+                f"both are named {pipeline_name!r}" if owner_name == pipeline_name
+                else f"they are named {owner_name!r} and {pipeline_name!r}"
+            )
+            raise ValueError(
+                f"pipelines {owner!r} and {pipeline_key!r} both build the {kind} "
+                f"{name!r}: {named}. A pipeline's name is its `name:`, or its key "
+                f"when `name:` is unset. Give one of them a different `name:`."
+            )
 
 
 class DltPipelineComponent(Component, Resolvable, Model):
@@ -45,6 +74,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
         extra: Dict[str, List[Any]] = {
             "jobs": [], "schedules": [], "sensors": [], "asset_checks": [],
         }
+        claimed: Dict[Tuple[str, str], Tuple[str, str]] = {}
         kind = resolve_source_kind(self.source_config)
         source_config = kind.localize(self.source_config, context.path)
 
@@ -106,6 +136,10 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 staging_config=self.staging_config,
                 query_callback=query_callback,
             )
+            _claim_names(
+                claimed, pipeline_key, pydantic_config.name,
+                [("op", a.op.name) for a in assets if isinstance(a, AssetsDefinition)],
+            )
             generated_assets.extend(assets)
 
             asset_keys = [
@@ -131,6 +165,16 @@ class DltPipelineComponent(Component, Resolvable, Model):
                     )
                 })
             for contribution in contributions:
+                _claim_names(
+                    claimed, pipeline_key, pydantic_config.name,
+                    [
+                        (kind_, item.name)
+                        for field_, kind_ in (
+                            ("jobs", "job"), ("schedules", "schedule"), ("sensors", "sensor"),
+                        )
+                        for item in (contribution or {}).get(field_, [])
+                    ],
+                )
                 for field, items in (contribution or {}).items():
                     extra[field].extend(items)
 

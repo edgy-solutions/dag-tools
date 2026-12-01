@@ -109,6 +109,13 @@ it back are named.
   it. A control plants a directory route so the scan is shown to find one. invincible-agent
   #524 relies on this property. No signature, export or default changes.
 
+### Changed
+
+- **Two `DltPipelineComponent` pipelines whose names collide are refused by their YAML keys.** The load
+  already failed, but Dagster named only the generated definition (`dlt_p_main_asset`). The error is
+  now a `ValueError` raised while the component builds, instead of a `DagsterInvalidDefinitionError`
+  later in the load. No signature, export or default changes, and nothing that loaded before is refused.
+
 ## 0.20.0 — 2026-11-25
 
 Cut at `f7ac596`. The release that makes the dlt component refuse what it used to get silently
