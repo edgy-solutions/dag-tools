@@ -20,6 +20,27 @@ it back are named.
   `docs/plans/program-b-versions-sandbox.md`. New module-level asset and constants in
   `mesh_demo_assets`; no existing signature, export or default changes. A deployment with demo mode on
   gains one asset; with it off, nothing changes.
+
+## 0.21.0 — 2026-12-01
+
+Cut at `3cb00e6`. The release that adds Airbyte (#177) and Databricks (#182) as components, and
+makes dbt lineage join up: a model's upstreams are named the way models are, and a dbt source
+joins the asset that fills its table (#178, landed by #179). Alongside them: dlt destination
+credentials that carry their declared fields (#170), colliding dlt pipelines refused by their
+YAML keys (#180), the `broker` extra's missing imports (#168), the gateway's unused payload
+removed (#169), and the mfg_trace fixture (#148). **Asset keys move** in three cases: dlt staging
+on an S3-compatible store with a dotted endpoint or `databricks` over Azure (#170), dbt sources
+after the first of a kind, and dbt keys on dagster-dbt 0.26 (#178). Each starts a new history
+in Dagster; the entries under Fixed and Added say which.
+
+### Added
+
+- **`DatabricksTaskComponent`: Databricks notebooks, scripts and other tasks as assets.** Each entry of
+  `tasks` is an asset that a one-time Databricks run materializes, in a Dagster Pipes session over DBFS
+  or a Unity Catalog volume. `build_databricks_defs(attributes)` gives the same definitions to a
+  hand-written `Definitions`. New exports in `dag_tools.components.databricks_task` and
+  `dag_tools.DatabricksTaskComponent`; the `orchestrator` extra names `databricks-sdk`, which
+  `dlt[databricks]` already installed. No existing signature, export or default changes.
 - **`CustomDbtProjectComponent` sets an IO manager per project and loads from a hand-written
   `Definitions`.** `io_manager_key` names the IO manager that reads a project's tables.
   `build_dbt_defs(attributes, base_dir)` takes the component's YAML attributes as a mapping and needs
@@ -114,6 +135,13 @@ it back are named.
   names exactly one authorizer endpoint and no directory route, and that only the gateway names
   it. A control plants a directory route so the scan is shown to find one. invincible-agent
   #524 relies on this property. No signature, export or default changes.
+
+### Changed
+
+- **Two `DltPipelineComponent` pipelines whose names collide are refused by their YAML keys.** The load
+  already failed, but Dagster named only the generated definition (`dlt_p_main_asset`). The error is
+  now a `ValueError` raised while the component builds, instead of a `DagsterInvalidDefinitionError`
+  later in the load. No signature, export or default changes, and nothing that loaded before is refused.
 
 ## 0.20.0 — 2026-11-25
 

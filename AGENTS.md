@@ -34,6 +34,7 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/otel-api-sync.md — the engine, the component, sessions and concurrency (§4a).
 - docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p).
 - docs/agents/airbyte.md — AirbyteComponent, keys, credentials, recorded state (§4t).
+- docs/agents/databricks.md — DatabricksTaskComponent, the Pipes transport (§4u).
 - docs/agents/systemlink.md — Test Monitor source kind, measurements, mfg_trace (§4q, §4r).
 - docs/agents/documents.md — document profiling, mapping, DocumentTablesComponent (§4s).
 - docs/agents/classification.md — the dimensions file, asset of record, propagation (§4l, §4n).

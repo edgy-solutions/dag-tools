@@ -1,7 +1,10 @@
 # Publishing `program_b_versions` on the sandbox
 
-Prepared 2026-11-30. Nothing here has been applied: not merged, released,
-materialized, granted or deployed.
+Prepared 2026-11-30. The asset is registered in the code; nothing below has been
+applied: not released, pinned, materialized, granted or deployed.
+
+**None of the steps may start before both of these (Chris, 2026-12-01):** 9 December
+2026 has passed, and fin's chart change delivers dataset contracts to the engine.
 
 The rows are those of fin's test fixture, generated from `PLAN` in
 `tests/finance/test_the_version_is_a_declared_dimension.py` at invincible-agent
@@ -17,7 +20,7 @@ it from the broker, and fin's test names the same one.
 
 | # | Who | Step | Done when |
 |---|---|---|---|
-| 1 | dag-tools, on Chris's word | Merge this and release it | the release's image record lists the new digest |
+| 1 | dag-tools, on Chris's word | Release the version that carries the asset (not 0.21.0, which was cut before it) | the release's image record lists the new digest |
 | 2 | invincible-agent | Pin the new `user-deployment` digest in the chart (`global.imageDigests`) and roll | the code location lists `program_b_versions` |
 | 3 | whoever rolls | Materialize the asset once, by hand | the run succeeds |
 | 4 | whoever rolls | Run `scripts/diagnose_unadvertised_assets.py` | it does not report the asset |
@@ -33,7 +36,7 @@ object, and grant sync refuses a grant on an object that does not exist.
 
 - **How fin's contract reaches the engine.** `DATASET_CONTRACT_DIR` is read in
   `agent_fleet/utils/dataset_contracts.py` and no file under the chart sets it.
-  Without a delivery path, step 7 has nowhere to put the contract. Fin's to rule.
+  Until fin's chart change does, step 7 has nowhere to put the contract.
 - **The calendar must arrive no later than the contract.** When `FIN_DATASET_URN`
   is set, engine-fin stops at boot if the contract named by `FIN_DATASET_CONTRACT`
   names a calendar no file declares.
