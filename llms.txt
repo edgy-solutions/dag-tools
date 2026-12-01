@@ -48,6 +48,12 @@ This repository contains:
   - **Profiling:** `dagtools documents profile` surveys a source before a mapping is written. It can redact values, anonymise bundle names and scrub. Documents are never logged at INFO or above.
   - Docs are in `docs/DOCUMENT_TABLES.md`.
 
+7k. **Airbyte (`AirbyteComponent`)**: An Airbyte server's streams become assets, and each connection gets a SQL IO manager.
+  - **Mode:** `assets_as_sources: true` (default) gives external assets; `false` gives one multi-asset per active connection that runs the sync.
+  - **Keys:** `airbyte / [raw] / [database] / [schema] / [prefix] / stream`.
+  - **Credentials:** environment variable name templates (`credentials`), bound when a run starts.
+  - **Python:** `build_airbyte_project(AirbyteSpec.from_config(block))` gives `.assets`, `.resources` and lookups.
+
 8.  **Control Plane vs. Data Plane Architecture**: The project is split into a Control Plane (Dagster orchestrator, Central Gateway, Domain Broker) and a Data Plane (Restate workers, Cortex Data Client). Restate workers run a single shared image (`Dockerfile.restate-worker`, published by CI). Its env-driven entrypoint `dag_tools.restate_handlers.serve` selects which handlers to host via `RESTATE_SERVICES` and self-registers with Restate on startup — consumers deploy the image and configure it purely through environment variables rather than writing bespoke entrypoints.
 9.  **Federated Zero-Trust Data Mesh**: We implement a unified data mesh using DataHub URNs. The **Central Gateway** verifies Keycloak JWTs via Topaz AuthZ. The **Domain Broker** maps URNs to physical storage and mints temporary STS tickets. The **Cortex Data Client** uses Polars to fetch data natively. The **Cortex Polars IO Manager** forces Dagster to use this same client via M2M OAuth2, achieving 100% code portability between Jupyter and production.
 10. **The "Holy Trinity" Pattern**: Our standard for complex integrations involves **dlt** (Extraction), **dbt** (Transformation into a stateful Outbox), and **Restate** (Durable Triggering).

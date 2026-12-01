@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING
 import importlib
 
 if TYPE_CHECKING:
+    from dag_tools.components.airbyte import AirbyteComponent
     from dag_tools.components.dlt_pipeline import DltPipelineComponent
     from dag_tools.components.dbt_project import CustomDbtProjectComponent
     from dag_tools.components.contract_mapping import ContractMappingComponent
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from dag_tools.components.s3_sensor import S3ToArrowComponent, S3SensorComponent, S3ToFileComponent
 
 _module_lookup = {
+    "AirbyteComponent": "dag_tools.components.airbyte.component",
     "DltPipelineComponent": "dag_tools.components.dlt_pipeline.component",
     "CustomDbtProjectComponent": "dag_tools.components.dbt_project.component",
     "ContractMappingComponent": "dag_tools.components.contract_mapping.component",

@@ -914,6 +914,27 @@ A re-run of a bundle deletes that bundle's rows before appending, so counts do n
 
 Install with `uv pip install -e ".[documents]"` (it includes `jmespath` for JSON documents and `typer` for the profiler command). The mapping grammar, the profiler and the concurrency findings are in [`docs/DOCUMENT_TABLES.md`](docs/DOCUMENT_TABLES.md). Runnable example with an invented format: [`examples/document_tables`](examples/document_tables).
 
+### 20. Airbyte (`AirbyteComponent`)
+
+`AirbyteComponent` turns an Airbyte server's connections into Dagster assets, one per stream, and registers one SQL IO manager per connection so downstream assets can read the tables.
+
+```yaml
+type: dag_tools.AirbyteComponent
+attributes:
+  host: "{{ env('AIRBYTE_HOST') }}"
+  port: 8000
+  assets_as_sources: true        # false: one multi-asset per connection, which runs the sync
+  exclusions: ["Scratch"]        # connection names
+```
+
+- **Keys:** `airbyte / [raw] / [database] / [schema] / [prefix] / stream`. `raw` is there unless the connection has a normalization operation, or `final_tables: true` says the server writes final tables itself.
+- **Resources:** each connection's IO manager is registered under its name, lower-cased with every other run of characters as `_`.
+- **Credentials:** environment variables named by `credentials`, an ordered list of templates. The defaults are `AIRBYTE_USERNAME_{database}` + `AIRBYTE_PASSWORD_{database}`, then `AIRBYTE_PASSWORD_{database}`, then `AIRBYTE_PASSWORD_{username}`. A run fails naming the variable when none is set; definitions still load.
+- **Destinations:** Postgres and MySQL are built in. `destinations` adds or changes one, and its `io_manager: "package.module:callable"` covers any store that is not SQL.
+- **Outages:** the API is read when the code location loads. Runs reuse that reading.
+
+A hand-written `Definitions` can call `build_airbyte_project(AirbyteSpec.from_config(block))` and use its `.assets` and `.resources`; `from_config` accepts an `airbyte: {config: {...}}` block from a config file. Every field is in [`examples/airbyte`](examples/airbyte).
+
 ## Setup & Development
 
 This project targets **Dagster 1.12+ (core)** / **0.28+ (libraries)**. We use `uv` for all dependency management.

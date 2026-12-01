@@ -220,6 +220,12 @@ Start from the index in `AGENTS.md`, read the guide for the area you are touchin
 - **`only_unreferenced` is decided after the last document.** A rejected document references nothing.
 - **The profiler and the engine spell paths with one function.** Never give the profiler its own path spelling.
 
+## 4t. Airbyte (`dag_tools.components.airbyte`)
+- **No `dagster-airbyte`.** The client is a few `requests` calls to `/api/v1`.
+- **Nothing secret enters the snapshot.** It is stored with the code location. Passwords are late-bound `EnvVar`s, and a missing one is never replaced by another value.
+- **Never retry `/connections/sync`.** A lost response would start a second sync.
+- **Add a field to both `AirbyteComponent` and `AirbyteSpec`**, with the same default.
+
 ## 5. Dagster Component API Pattern (1.12 GA)
 - **Rule**: All custom components MUST use the triple-inheritance pattern: `class MyComponent(Component, Resolvable, Model)`.
 - **Imports**: `from dagster.components import Component, ComponentLoadContext` and `from dagster.components.resolved.base import Resolvable` and `from dagster.components.resolved.model import Model`.

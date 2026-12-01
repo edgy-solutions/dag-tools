@@ -1,0 +1,37 @@
+type: dag_tools.AirbyteComponent
+
+attributes:
+  # Where the Airbyte API is. Only `host` is required.
+  host: "{{ env('AIRBYTE_HOST') }}"
+  port: 8000
+  use_https: false
+  # username: "{{ env('AIRBYTE_API_USERNAME') }}"
+  # password: "{{ env('AIRBYTE_API_PASSWORD') }}"
+  # request_additional_params:
+  #   verify: false
+  #   headers: {X-Forwarded-User: dagster}
+
+  # true:  every stream is an external asset; Airbyte runs its own schedule.
+  # false: one multi-asset per active connection, which runs the sync.
+  assets_as_sources: true
+
+  # Connection NAMES. `inclusions` wins when it is not empty. Neither removes an
+  # IO manager: a connection that emits no assets can still be read through.
+  # workspaces: [Main]
+  # inclusions: []
+  exclusions: []
+
+  # Merged over the built-in Postgres and MySQL entries; `Name: null` drops one.
+  # destinations:
+  #   Postgres: {protocol: postgresql, kind: postgres, default_schema: landing}
+  #   MongoDB:
+  #     io_manager: "my_package.io_managers:mongo_from_connection"
+  #     io_manager_fields: [instance_type]
+  #     emit_assets: false
+
+  # Environment variable NAMES, tried in order. These are the defaults.
+  credentials:
+    - username_env: "AIRBYTE_USERNAME_{database}"
+      password_env: "AIRBYTE_PASSWORD_{database}"
+    - password_env: "AIRBYTE_PASSWORD_{database}"
+    - password_env: "AIRBYTE_PASSWORD_{username}"
