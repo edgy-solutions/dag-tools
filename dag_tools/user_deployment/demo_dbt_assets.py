@@ -38,7 +38,6 @@ import dataclasses
 import logging
 import os
 from pathlib import Path
-from typing import Any, Mapping
 
 from dagster import AssetExecutionContext, Definitions
 
@@ -68,22 +67,15 @@ def _writable_target_root() -> Path:
 
 
 def _build_translator():
-    """A translator applying the same key normalization as the component.
+    """The component's own translator.
 
-    ``CustomDbtProjectComponent.get_asset_spec`` routes every node through
-    ``AssetNormalizationRegistry``; the ``@dbt_assets`` path does not call
-    that method, so without this the demo surface would produce different
-    asset keys than the YAML-configured component for the same project.
+    The ``@dbt_assets`` path does not call the component's ``get_asset_spec``,
+    so without this the demo surface would produce different asset keys than
+    the YAML-configured component for the same project.
     """
-    from dagster_dbt import DagsterDbtTranslator
+    from dag_tools.components.dbt_project.translator import NormalizingDbtTranslator
 
-    from dag_tools.utils.translation_registry import AssetNormalizationRegistry
-
-    class _NormalizingTranslator(DagsterDbtTranslator):
-        def get_asset_key(self, dbt_resource_props: Mapping[str, Any]):
-            return AssetNormalizationRegistry.apply(dbt_resource_props)
-
-    return _NormalizingTranslator()
+    return NormalizingDbtTranslator()
 
 
 def _demo_component_cls():

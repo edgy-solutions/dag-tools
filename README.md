@@ -137,7 +137,13 @@ attributes:
   # resolved dagster-k8s/config lands on the generated @dbt_assets op's
   # tags (explicit `op.tags` deep-merge on top).
   k8s_resource_env_prefix: "DBT_BUILD"
+  # Optional: the IO manager Python assets read this project's tables with.
+  io_manager_key: "warehouse_io_manager"
 ```
+
+Every key, and every upstream of one, goes through `AssetNormalizationRegistry`: a model is `dbt/<database>/<schema>/<model>`. A source over a table an `AirbyteComponent` fills is that component's asset, if the Airbyte component loads first. `translation` must not change a key: upstreams would not follow it.
+
+A hand-written `Definitions` can call `build_dbt_defs(attributes, base_dir)` from `dag_tools.components.dbt_project` with the same attributes as a mapping. Run `dbt parse` when the image is built: outside `dagster dev` the manifest has to exist.
 
 ### 3. Datahub Global Lineage Tracking
 To enable instance-wide asset materialization tracking for DataHub, downstream projects should define the `DatahubLineageComponent` in their `components/` directory (e.g. `components/datahub_lineage/component.yaml`):
