@@ -10,7 +10,17 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.21.0 — 2026-12-01
+
+Cut at `3cb00e6`. The release that adds Airbyte (#177) and Databricks (#182) as components, and
+makes dbt lineage join up: a model's upstreams are named the way models are, and a dbt source
+joins the asset that fills its table (#178, landed by #179). Alongside them: dlt destination
+credentials that carry their declared fields (#170), colliding dlt pipelines refused by their
+YAML keys (#180), the `broker` extra's missing imports (#168), the gateway's unused payload
+removed (#169), and the mfg_trace fixture (#148). **Asset keys move** in three cases: dlt staging
+on an S3-compatible store with a dotted endpoint or `databricks` over Azure (#170), dbt sources
+after the first of a kind, and dbt keys on dagster-dbt 0.26 (#178). Each starts a new history
+in Dagster; the entries under Fixed and Added say which.
 
 ### Added
 
