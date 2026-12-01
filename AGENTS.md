@@ -22,5 +22,6 @@ docs/agents/, one file per area, and add one line to the index below.
 
 ## Index of area guides
 - docs/agents/full-guide.md — the full former guide. Search it by keyword
-  (restate, otel, dlt, gateway, qual, chart) and read only the matching part.- Comments citing "AGENTS.md" with a section number (§4l, section 6) mean that
+  (restate, otel, dlt, gateway, qual, chart) and read only the matching part.
+- Comments citing "AGENTS.md" with a section number (§4l, section 6) mean that
   section of docs/agents/full-guide.md.
