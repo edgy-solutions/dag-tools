@@ -14,6 +14,11 @@ it back are named.
 
 ### Added
 
+- **`CustomDbtProjectComponent.profile_env`: the variables `profiles.yml` reads with `env_var()`.** A
+  mapping of name to value, where `{env: NAME}` takes the value from another variable. They are set
+  before dbt parses the project and before it runs, so a connection can be given in the component's
+  YAML. An unset `{env: NAME}` fails the run and not the load. New optional field, nothing set when it
+  is left out; no existing signature, export or default changes.
 - **`program_b_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
   `ev_fixture` when `DAG_TOOLS_DEMO_MODE` is on, so a reader that compares versions has rows to read.
   The release does not materialize it and nobody is granted it. The steps that publish it are in
