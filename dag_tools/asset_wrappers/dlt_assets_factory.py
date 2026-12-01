@@ -384,15 +384,33 @@ def config_to_credentials(
         except Exception:
             pass
 
-    STANDARD_ATTRS = {"host", "port", "username", "password", "database", "drivername", "schema"}
+    STANDARD_ATTRS = {"host", "port", "username", "password", "database", "schema"}
     if not hasattr(creds, "query") or creds.query is None:
         creds.query = {}
+
+    # The fields THIS credentials class declares, e.g. `endpoint_url` on
+    # AwsCredentials and `server_hostname` on DatabricksCredentials. Only
+    # STANDARD_ATTRS used to be set as attributes, and those are the parts a
+    # connection string has -- so on every class that is not a connection string
+    # the real fields stayed None and their values sat in a `query` dict nothing
+    # reads.
+    declared = {
+        name
+        for name in creds.get_resolvable_fields()
+        if name not in ("query", "drivername") and not name.startswith("_")
+    }
 
     for key, item in config.items():
         if key == "credentials":
             continue
 
-        if key in STANDARD_ATTRS:
+        if key == "drivername":
+            # The name resolved above, never the raw one: writing the raw one
+            # back undid TYPE_MAPPINGS, and undid the databricks-on-azure
+            # dispatch, which chose a FILESYSTEM destination.
+            if item:
+                creds.drivername = TYPE_MAPPINGS.get(drivername, drivername)
+        elif key in STANDARD_ATTRS:
             # A parsed DSN already names the database it connects to; a
             # config `database` beside it must not retarget the connection.
             # `schema` is not part of a DSN, so it always applies -- skipping
@@ -402,8 +420,15 @@ def config_to_credentials(
             if parsed_dsn and key == "database":
                 continue
             setattr(creds, key, item)
-        elif key not in ["destination", "drivername", "type"]:
-             creds.query[key] = item
+        elif key not in ["destination", "type"]:
+            # An unset (None) key must not overwrite the class's own default.
+            if key in declared and item is not None:
+                setattr(creds, key, item)
+            # A connection-string class builds its URL from `query`, so a
+            # declared key stays there as well. On any other class `query` is
+            # only where an undeclared key is kept.
+            if key not in declared or isinstance(creds, ConnectionStringCredentials):
+                creds.query[key] = item
 
     return creds
 

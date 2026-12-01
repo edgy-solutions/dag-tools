@@ -54,7 +54,10 @@ def test_a_snowflake_config_builds_snowflake_credentials():
     assert creds.drivername == "snowflake"
     assert creds.database == "analytics"
     assert creds.schema == "raw_zone"
-    # `warehouse` and `role` are not in STANDARD_ATTRS, so they ride in `query`.
+    # Fields SnowflakeCredentials declares, so they are set on it; and kept in
+    # `query` as well, because that is what its URL is built from.
+    assert creds.warehouse == "wh"
+    assert creds.role == "r"
     assert creds.query["warehouse"] == "wh"
     assert creds.query["role"] == "r"
 
