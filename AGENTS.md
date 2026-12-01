@@ -30,8 +30,13 @@ docs/agents/, one file per area, and add one line to the index below.
   internal doors, the listing door, the EV refusal fixture (§4o-1, §4o-2, §4o-4, §4o-6, §4k-1).
 - docs/agents/broker.md — ticket identity, unminted posture, as-of readers (§4o, §4o-3, §4o-5).
 - docs/agents/release-images.md — build-containers.yml, image record, chart on the release (§8).
+- docs/agents/restate.md — durable state machines, double-writes, worker deployment (§3, §4).
+- docs/agents/otel-api-sync.md — the engine, the component, sessions and concurrency (§4a).
+- docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p).
+- docs/agents/systemlink.md — Test Monitor source kind, measurements, mfg_trace (§4q, §4r).
+- docs/agents/documents.md — document profiling, mapping, DocumentTablesComponent (§4s).
 - docs/agents/full-guide.md — the full former guide. Search it by keyword
-  (restate, otel, dlt, documents) and read only the matching part.
+  (classification, warehouse, contract, audit, dbt) and read only the matching part.
 - Comments citing "AGENTS.md" with a section number (§4l, section 6) mean the
   guide whose line above lists that section, else full-guide.md. Two sections
   are numbered 4a: one is OTel, one is the inventory contract.
