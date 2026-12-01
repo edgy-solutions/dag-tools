@@ -2,11 +2,11 @@ type: dag_tools.AirbyteComponent
 
 attributes:
   # Where the Airbyte API is. Only `host` is required.
-  host: "{{ env.AIRBYTE_HOST }}"
+  host: "{{ env('AIRBYTE_HOST') }}"
   port: 8000
   use_https: false
-  # username: "{{ env.AIRBYTE_API_USERNAME }}"
-  # password: "{{ env.AIRBYTE_API_PASSWORD }}"
+  # username: "{{ env('AIRBYTE_API_USERNAME') }}"
+  # password: "{{ env('AIRBYTE_API_PASSWORD') }}"
   # request_additional_params:
   #   verify: false
   #   headers: {X-Forwarded-User: dagster}

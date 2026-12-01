@@ -921,7 +921,7 @@ Install with `uv pip install -e ".[documents]"` (it includes `jmespath` for JSON
 ```yaml
 type: dag_tools.AirbyteComponent
 attributes:
-  host: "{{ env.AIRBYTE_HOST }}"
+  host: "{{ env('AIRBYTE_HOST') }}"
   port: 8000
   assets_as_sources: true        # false: one multi-asset per connection, which runs the sync
   exclusions: ["Scratch"]        # connection names
