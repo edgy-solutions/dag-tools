@@ -12,7 +12,32 @@ it back are named.
 
 ## Unreleased
 
+### Read this first if you upgrade
+
+Existing configuration needs no change: everything under Added is new and optional. What the connections
+work replaces and what it sits beside is on one page: [docs/connections-summary.md](docs/connections-summary.md).
+These are the changes an upgrading deployment can meet:
+
+- **`dagtools dlt` resolves `source_config.connection`, `dest_config.io_manager` and `source_config.upstream`**
+  from the named components' defs files, where it used to refuse them by name.
+- **Env templates in a file `dagtools` reads also accept `{{ env('NAME') }}` and `{{ env["NAME"] }}`**, as Dagster
+  does, besides `{{ env.NAME }}`.
+- **`DatahubLineageComponent`: a `server` given as an `EnvVar` whose variable is unset loads as no server**, so the
+  code location loads; before, it failed to load. A YAML `{{ env('X') }}` server behaves as before.
+- **dbt DataHub publish: when the server comes from a connection, an unset server variable fails the publish naming
+  it** (logged; the dbt build continues) instead of publishing to localhost. A server written out behaves as before.
+- **Beside them, the names refusal on the entry point.** A code location loaded through `dag_tools.project_defs` is
+  refused at load when two `DltPipelineComponent` files use one pipeline name (before, they silently shared dlt
+  state), or when two YAML components build one asset key (Dagster refused that already, naming only the key). A
+  deployment that moves to the entry point may meet this refusal for the first time; the fix is a different `name:`
+  on one pipeline. A deployment that keeps its own `definitions.py` is checked only if it calls `check_stage_names`.
+
 ### Added
+
+- **Test: the Dagster class the cross-file asset check relies on still imports.** `project_defs` imports
+  `PythonFileDecl` from `dagster.components.core.decl`, which Dagster does not export, and skips that check quietly
+  if the import fails. `test_project_defs_dagster_internals.py` fails naming the class when it cannot be imported on
+  a Dagster that has the entry point. Tests only; no signature, export or default changes.
 
 - **A YAML-only project has one entry point.** New module `dag_tools.project_defs` with `defs` (a
   `@dg.definitions` function, Dagster 1.11+) and `check_stage_names(tree)`. A code location points at
