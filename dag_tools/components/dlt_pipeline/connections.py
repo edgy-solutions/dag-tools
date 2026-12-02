@@ -16,8 +16,18 @@ _DESTINATION_KEYS = ("host", "port", "database", "username", "password")
 _SHAPE = "{component: <path under defs>, name: <name>}"
 
 
+def is_reference(value: Any) -> bool:
+    """Whether ``value`` is ``{component: <path under defs>, name: <name>}``.
+
+    Only that shape names another file. ``source_config.connection`` was already a
+    source kind's own block before this (SystemLink's ``base_url``/``api_key_env``),
+    so any other value is left to the source kind, as it was.
+    """
+    return isinstance(value, Mapping) and set(value) == {"component", "name"}
+
+
 def _load(where: str, ref: Any, context: Any) -> Tuple[ConnectionsComponent, str]:
-    if not isinstance(ref, Mapping) or set(ref) != {"component", "name"}:
+    if not is_reference(ref):
         raise ValueError(
             f"{where}: a dlt component names a connection in another file: {_SHAPE}, got {ref!r}"
         )
@@ -42,7 +52,7 @@ def resolve_source_connection(source_config: Dict[str, Any], context: Any) -> Di
     is used: ``protocol`` becomes ``drivername`` and ``account`` becomes ``host``,
     unless the written settings already carry one.
     """
-    if "connection" not in source_config:
+    if not is_reference(source_config.get("connection")):
         return source_config
     where = "source_config.connection"
     rest = {k: v for k, v in source_config.items() if k != "connection"}

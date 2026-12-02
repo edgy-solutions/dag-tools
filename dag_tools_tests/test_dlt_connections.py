@@ -175,9 +175,22 @@ def test_a_pipeline_that_disagrees_is_refused(field: str, value: str, tmp_path: 
              rf"pipeline 'orders_p': {field} is '{value}' but .*gives")
 
 
-def test_a_plain_string_connection_is_refused(tmp_path: Path) -> None:
-    _refused(_component(source={"connection": "pg", "schema": "src"}), tmp_path,
-             r"names a connection in another file: \{component: <path under defs>, name: <name>\}")
+@pytest.mark.parametrize(
+    "connection",
+    [
+        # SystemLink's own connection block, which existed before this key did.
+        {"base_url": "http://127.0.0.1:1", "api_key_env": "T_SL_KEY"},
+        "pg",
+    ],
+)
+def test_a_connection_that_is_not_a_reference_reaches_the_source_kind_untouched(
+    connection: Any, captured: List[Dict[str, Any]], tmp_path: Path
+) -> None:
+    source = {"drivername": "sqlite", "connection": connection}
+    _component(source=source, dest={"type": "duckdb"}).build_defs(
+        _Context(tmp_path, can_load=False)  # type: ignore[arg-type]
+    )
+    assert captured[0]["source_config"]["connection"] == connection
 
 
 def test_a_plain_string_io_manager_is_refused(tmp_path: Path) -> None:
@@ -256,6 +269,32 @@ def test_the_dev_loader_refuses_the_references_by_name(
     path.write_text(yaml.safe_dump({"type": "dag_tools.DltPipelineComponent", "attributes": attributes}))
     with pytest.raises(DefsError, match=rf"{section}\.{key} names another component.*dagtools dlt"):
         build_runnables_from_defs(str(path))
+
+
+def test_the_dev_loader_leaves_a_source_kinds_own_connection_block_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+
+    import dag_tools.asset_wrappers.dlt_assets_parsing as parsing
+
+    seen: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        parsing, "build_dlt_runnables",
+        lambda sources, source_config, *a, **kw: seen.append({"source_config": source_config}) or [],
+    )
+
+    attributes: Dict[str, Any] = {
+        "source_config": {"drivername": "sqlite", "credentials": "sqlite:///x.db",
+                          "connection": {"base_url": "http://127.0.0.1:1"}},
+        "dest_config": {"type": "duckdb", "credentials": "x.duckdb"},
+        "pipelines": {"p": {"sources": ["orders"]}},
+    }
+    path = tmp_path / "defs.yaml"
+    path.write_text(yaml.safe_dump({"type": "dag_tools.DltPipelineComponent", "attributes": attributes}))
+    build_runnables_from_defs(str(path))
+    assert seen, "the loader refused or never reached the build"
+    assert seen[0]["source_config"]["connection"] == {"base_url": "http://127.0.0.1:1"}
 
 
 # 6. nothing changes for YAML that uses neither key --------------------------------------------------
