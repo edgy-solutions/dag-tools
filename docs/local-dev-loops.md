@@ -34,6 +34,17 @@ dbt run --select <model>
 dbt build --select <model>+
 ```
 
+To run dbt against the variables the component's YAML derives (`profile_env`, and a
+`connection` or `io_manager` reference with `profile_env_prefix`) instead of hand-kept
+`DBT_*` lines in a `.env`:
+
+```bash
+dagtools dbt env --defs path/to/defs.yaml            # which variables, set or MISSING
+dagtools dbt run --defs path/to/defs.yaml -- parse   # dbt <args>, with those variables
+```
+
+Only the dbt child gets the variables. `--defs-root` and `--env-file` work as for `dagtools dlt`.
+
 `dbt parse` is worth knowing specifically: it is what the Dagster component
 invokes to produce `manifest.json`, so if it fails locally the code
 location will fail to load for the same reason — and finding out in two
@@ -82,6 +93,8 @@ nothing — which covers most of what a mapping change needs to prove.
 | `--pipeline KEY` | required only when the file declares several |
 | `--tables a,b` | a subset of the declared sources, without editing YAML |
 | `--limit N` | **rows**, not pages — see the note below |
+| `--defs-root DIR` | where `{component: ...}` paths are read from, for a file that names a connection, IO manager or upstream; default: the nearest `defs` folder above the file |
+| `--env-file FILE` | a `.env` loaded first, never overriding a variable already set; default `./.env` if present |
 
 > **`limit` means rows as of 0.6.3, and did not before.** dlt's `add_limit`
 > counts *"yields/batches/pages"* by default and counts empty pages too.
@@ -167,7 +180,7 @@ a hand-written `.env.example` does.
   `[qual]` deliberately installs no Dagster, so it has neither; the command
   says which extra is missing rather than failing with an ImportError from
   three layers down.
-- The defs reader resolves `{{ env.NAME }}` only. Anything richer is
+- The defs reader resolves `{{ env.NAME }}`, `{{ env('NAME') }}` and `{{ env["NAME"] }}` only. Anything richer is
   refused with the line number, because rendering it here could give a
   different answer than Dagster does — and a config that means one thing
   locally and another when deployed is worse than a refusal.
