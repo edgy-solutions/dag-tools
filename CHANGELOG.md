@@ -40,12 +40,13 @@ it back are named.
   before dbt parses the project and before it runs, so a connection can be given in the component's
   YAML. An unset `{env: NAME}` fails the run and not the load. New optional field, nothing set when it
   is left out; no existing signature, export or default changes.
-- **`program_b_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
+- **`ev_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
   `ev_fixture` when `DAG_TOOLS_DEMO_MODE` is on, so a reader that compares versions has rows to read.
-  The release does not materialize it and nobody is granted it. The steps that publish it are in
-  `docs/plans/program-b-versions-sandbox.md`. New module-level asset and constants in
-  `mesh_demo_assets`; no existing signature, export or default changes. A deployment with demo mode on
-  gains one asset; with it off, nothing changes.
+  The CSV is the consumer's own sample, copied byte for byte. The release does not materialize it
+  and nobody is granted it; the steps that publish it are in `docs/plans/ev-versions-sandbox.md`.
+  It replaces `program_b_versions` (#181), which was never released. New module-level asset and
+  constants in `mesh_demo_assets`; no existing signature, export or default changes. A deployment
+  with demo mode on gains one asset; with it off, nothing changes.
 
 ## 0.21.0 — 2026-12-01
 
