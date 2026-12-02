@@ -93,6 +93,15 @@ These are the changes an upgrading deployment can meet:
   constants in `mesh_demo_assets`; no existing signature, export or default changes. A deployment
   with demo mode on gains one asset; with it off, nothing changes.
 
+### Fixed
+
+- **A YAML `modification_date` cursor on a filesystem source reaches the file lister.** `table_config`
+  cursors and `hints:` arrive as a dict, and the filesystem branch of `build_dlt_source` recognised only a
+  `dlt.sources.incremental`, so the cursor stayed on the parquet rows: a `modification_date` column was
+  tracked (or missing) and every file was re-read each run. A dict naming `modification_date` is now made a
+  `dlt.sources.incremental` for `filesystem(...)` and taken off the rows, as the Python form always was.
+  No signature, export or default changed.
+
 ## 0.21.0 — 2026-12-01
 
 Cut at `3cb00e6`. The release that adds Airbyte (#177) and Databricks (#182) as components, and

@@ -282,8 +282,13 @@ def build_dlt_source(
                 fs_kwargs = {}
                 if table in local_hints and "incremental" in local_hints[table]:
                     inc_hint = local_hints[table]["incremental"]
-                    if getattr(inc_hint, "cursor_path", None) == "modification_date":
-                        fs_kwargs["incremental"] = inc_hint
+                    # YAML (`table_config` cursors, `hints:`) gives the cursor as a dict and
+                    # Python as a `dlt.sources.incremental`; read both, or a YAML
+                    # `modification_date` cursor would stay a row cursor on the parquet rows.
+                    from_yaml = isinstance(inc_hint, Mapping)
+                    cursor = inc_hint.get("cursor_path") if from_yaml else getattr(inc_hint, "cursor_path", None)
+                    if cursor == "modification_date":
+                        fs_kwargs["incremental"] = dlt.sources.incremental(**inc_hint) if from_yaml else inc_hint
                         del local_hints[table]["incremental"]
 
                 res = (

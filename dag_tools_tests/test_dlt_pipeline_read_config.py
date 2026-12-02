@@ -426,6 +426,39 @@ def test_the_filesystem_branch_refuses_a_callback_rather_than_dropping_it():
         )
 
 
+
+@pytest.mark.parametrize("as_yaml", [True, False], ids=["yaml-dict", "python-incremental"])
+def test_a_modification_date_cursor_reaches_the_filesystem_lister(as_yaml, monkeypatch):
+    """The file lister takes a `modification_date` cursor however it is written.
+
+    YAML gives it as a dict (`build_table_hints`), Python as `dlt.sources.incremental`;
+    both must leave the parquet rows without a cursor of their own.
+    """
+    from dag_tools.asset_wrappers import dlt_assets_parsing as parsing
+    from dag_tools.asset_wrappers.dlt_assets_parsing import build_dlt_source
+
+    listed = []
+
+    def lister(**kwargs):
+        listed.append(kwargs)
+        return dlt.resource([], name="files")
+
+    monkeypatch.setattr(parsing, "filesystem", lister)
+
+    class _Creds:
+        drivername = "filesystem"
+
+    cursor = (build_table_hints({"t": TableSpec(primary_key=["id"], cursor="modification_date")}, {})
+              if as_yaml else
+              {"t": {"primary_key": ["id"], "incremental": dlt.sources.incremental("modification_date")}})
+    source = build_dlt_source(
+        {"creds": _Creds(), "tables": ["t"], "source_config": {"destination": {"bucket_url": "file:///b"}}},
+        "db", "sch", None, DltAssetGroupConfig(name="x", hints=cursor), "duckdb",
+    )
+    assert getattr(listed[0]["incremental"], "cursor_path", None) == "modification_date"
+    assert getattr(source.resources["t"].incremental, "cursor_path", None) is None
+
+
 def test_the_dev_loader_applies_row_filters_like_the_deployed_asset(tmp_path):
     """The dev loop and the deployed asset run the same function (AGENTS 4p)."""
     from dag_tools.dlt_dev.loader import build_runnables_from_defs
