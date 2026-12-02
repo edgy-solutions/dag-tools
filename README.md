@@ -183,6 +183,15 @@ attributes:
     DBT_SHOP_PASSWORD: {env: WAREHOUSE_PASSWORD}
 ```
 
+Instead of writing each login variable, a project can name a connection (or a SQL IO manager) in a `ConnectionsComponent` file:
+
+```yaml
+  connection: {component: connections, name: warehouse_pg}   # or io_manager: {component: connections, name: analytics_io_manager}
+  profile_env_prefix: DBT_SHOP
+```
+
+Each setting becomes `<prefix>_<KEY>` (`DBT_SHOP_HOST`, `DBT_SHOP_PASSWORD`, and `DBT_SHOP_SCHEMA` for an IO manager, which also sets `io_manager_key`) for `profiles.yml` to read; `{env: NAME}` values are read when dbt runs. It needs Dagster 1.11 or newer.
+
 Every key, and every upstream of one, goes through `AssetNormalizationRegistry`: a model is `dbt/<database>/<schema>/<model>`. A source over a table an `AirbyteComponent` fills is that component's asset, if the Airbyte component loads first. `translation` must not change a key: upstreams would not follow it.
 
 A hand-written `Definitions` can call `build_dbt_defs(attributes, base_dir)` from `dag_tools.components.dbt_project` with the same attributes as a mapping. Run `dbt parse` when the image is built: outside `dagster dev` the manifest has to exist.

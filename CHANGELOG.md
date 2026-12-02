@@ -14,6 +14,8 @@ it back are named.
 
 ### Added
 
+- **`CustomDbtProjectComponent` fills `profile_env` from a connections file.** New optional keys `connection` and `io_manager` (`{component: <path under defs>, name: <name>}`, Dagster 1.11+) and `profile_env_prefix`: each setting of the named connection, or the merged settings of the named SQL IO manager, becomes `<prefix>_<KEY>`, `{env: NAME}` kept; `io_manager` also sets `io_manager_key`. The component's `load` is overridden to read them, since `prepare-and-package` never builds definitions; new private module `dbt_project/connection.py` (the dlt helpers are untouched). No existing signature, export or default changes.
+
 - **A dlt stage reads what an upstream dlt stage wrote.** New optional key `source_config.upstream`
   (`{component: <path under defs>, pipeline: <pipeline key>}`, Dagster 1.11+) on `DltPipelineComponent`: the
   upstream's destination gives the login and `schema`, and each downstream `sources` entry (a table the upstream

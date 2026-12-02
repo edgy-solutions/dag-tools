@@ -15,10 +15,16 @@ from dagster.components import ResolutionContext
 from dagster.components.resolved.model import Resolver
 from dagster_dbt import DbtCliResource, DbtProjectComponent
 
+from dag_tools.components.dbt_project import connection as _connection
 from dag_tools.components.dbt_project.translator import NormalizingDbtTranslator
 from dag_tools.utils.settings import as_written, env_refs, is_env_ref, read_env_ref
 
 logger = logging.getLogger(__name__)
+
+_BY_HAND = (
+    "{field} names another component; it is read when Dagster loads the code location. "
+    "Write the variables in profile_env for a hand-built component"
+)
 
 
 @dataclass
@@ -68,20 +74,94 @@ class CustomDbtProjectComponent(DbtProjectComponent):
         ))
     ] = None
 
+    connection: Annotated[
+        Optional[Dict[str, str]],
+        Resolver(as_written, model_field_type=Optional[Dict[str, str]], description=(
+            "`{component: <path under defs>, name: <name>}`: a connection in a ConnectionsComponent "
+            "file. Its settings become the variables `profile_env_prefix` names. Needs Dagster 1.11."
+        ))
+    ] = None
+    io_manager: Annotated[
+        Optional[Dict[str, str]],
+        Resolver(as_written, model_field_type=Optional[Dict[str, str]], description=(
+            "`{component: <path under defs>, name: <name>}`: a SQL IO manager in a "
+            "ConnectionsComponent file. Its login and `schema` become the variables "
+            "`profile_env_prefix` names, and its name is the `io_manager_key`."
+        ))
+    ] = None
+    profile_env_prefix: Annotated[
+        Optional[str],
+        Resolver.default(description=(
+            "Required with `connection` or `io_manager`: each setting `key` becomes "
+            "`<prefix>_<KEY>`. One trailing `_` on the prefix is ignored."
+        ))
+    ] = None
+
     def __post_init__(self) -> None:
+        field = _connection.reference_field(self.connection, self.io_manager)
+        if field is None and self.profile_env_prefix is not None:
+            raise ValueError("profile_env_prefix is written but neither connection nor io_manager is")
+        if field is not None:
+            if not self.profile_env_prefix:
+                raise ValueError(
+                    f"{field} needs profile_env_prefix, the start of the variable names profiles.yml reads"
+                )
+            if field == "io_manager":
+                name = (self.io_manager or {})["name"]
+                if self.io_manager_key not in (None, name):
+                    raise ValueError(
+                        f"io_manager_key is {self.io_manager_key!r} but io_manager names {name!r}; "
+                        f"they must agree, so drop io_manager_key"
+                    )
+                self.io_manager_key = name
         # Before anything else: `dagster-dbt project prepare-and-package` parses the project
         # of a component whose definitions it never builds.
         self._set_profile_env()
 
+    @property
+    def _reference_field(self) -> Optional[str]:
+        return "connection" if self.connection is not None else (
+            "io_manager" if self.io_manager is not None else None
+        )
+
+    @classmethod
+    def load(cls, attributes: Any, context: Any) -> Any:
+        """Read the connection here: `prepare-and-package` loads components and never builds defs."""
+        component = super().load(attributes, context)
+        if component._reference_field is not None:
+            component._derive(context)
+        return component
+
+    def _derive(self, context: Any) -> None:
+        field = self._reference_field or ""
+        ref = getattr(self, field)
+        derived = _connection.derive(field, ref, self.profile_env_prefix or "", context)
+        clash = sorted(set(derived) & set(self.profile_env or {}))
+        if clash:
+            raise ValueError(
+                f"{field} ({ref['component']!r}) sets {clash}, which profile_env also writes; "
+                f"one place decides each variable"
+            )
+        self._derived_env = derived
+        self._set_profile_env()
+
     def _set_profile_env(self, strict: bool = False) -> None:
         """Not every process runs dbt, so an unset reference only matters to one that does."""
-        for name, value in (self.profile_env or {}).items():
-            if value is None or (not strict and is_env_ref(value) and value["env"] not in os.environ):
-                continue
-            os.environ[name] = str(read_env_ref(f"profile_env.{name}", value))
+        for label, entries in (
+            (self._reference_field, getattr(self, "_derived_env", None)),
+            ("profile_env", self.profile_env),
+        ):
+            for name, value in (entries or {}).items():
+                if value is None or (not strict and is_env_ref(value) and value["env"] not in os.environ):
+                    continue
+                os.environ[name] = str(read_env_ref(f"{label}.{name}", value))
 
     def build_defs(self, context: Optional[dg.ComponentLoadContext]) -> dg.Definitions:
         """``context`` may be ``None``, for a hand-written ``Definitions``."""
+        if self._reference_field is not None and not getattr(self, "_derived_env", None):
+            if context is None or getattr(context, "load_component", None) is None:
+                raise ValueError(_BY_HAND.format(field=self._reference_field))
+            self._derive(context)
         self._set_profile_env()  # another project may have set the same names since
         build = getattr(self, "build_defs_from_state", None)
         if context is not None or build is None:
@@ -285,7 +365,10 @@ def build_dbt_component(
         attrs["project"] = _anchored(attrs.get("project"), Path(base_dir))
     if "profile_env" in attrs:
         attrs["profile_env"] = env_refs(attrs["profile_env"])
-    return CustomDbtProjectComponent.resolve_from_dict(attrs)
+    component = CustomDbtProjectComponent.resolve_from_dict(attrs)
+    if component._reference_field is not None:
+        raise ValueError(_BY_HAND.format(field=component._reference_field))
+    return component
 
 
 def build_dbt_defs(
