@@ -10,7 +10,15 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.22.0 — 2026-12-02
+
+Cut at `fe3d3dd`. The release that lets a deployment be written in YAML alone: a server login declared once in
+`ConnectionsComponent` (#186) and used by dlt (#188), by dbt (#185, #191) and for DataHub (#193); a dlt stage that reads
+what an upstream stage wrote (#189); `dagtools dbt`, and `dagtools dlt` resolving those references (#192); and one
+entry point, `dag_tools.project_defs`, that refuses a pipeline name or asset key two components share (#193). Also the
+synthetic `ev_versions` demo dataset (#181, re-pointed by #190), the lane-trailer ruling corrected (#184), and the
+upgrade notes (#194). Existing configuration needs no change. **No asset key moves.** One signature changes:
+`build_runnables_from_defs` gains the keyword `defs_root`, appended last.
 
 ### Read this first if you upgrade
 
