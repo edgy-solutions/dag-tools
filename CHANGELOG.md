@@ -14,10 +14,15 @@ it back are named.
 
 ### Read this first if you upgrade
 
-Existing configuration needs no change: everything under Added is new and optional. What the connections
+Existing configuration needs no change, except a quoted number in a dlt config (the first bullet below):
+everything under Added is new and optional. What the connections
 work replaces and what it sits beside is on one page: [docs/connections-summary.md](docs/connections-summary.md).
 These are the changes an upgrading deployment can meet:
 
+- **A quoted value in `DltPipelineComponent` `source_config`, `dest_config` and `staging_config` now stays a
+  string.** `port: "5432"` used to arrive as the int 5432 and now arrives as the str `"5432"`; `"1.10"` stays
+  `"1.10"` instead of becoming 1.1. A string port still builds the connection. Write the value unquoted
+  (`port: 5432`) where the number is wanted. Templates are unchanged: `"{{ env('PORT') }}"` still renders to an int.
 - **`dagtools dlt` resolves `source_config.connection`, `dest_config.io_manager` and `source_config.upstream`**
   from the named components' defs files, where it used to refuse them by name.
 - **Env templates in a file `dagtools` reads also accept `{{ env('NAME') }}` and `{{ env["NAME"] }}`**, as Dagster
