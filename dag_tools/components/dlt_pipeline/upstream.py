@@ -11,7 +11,10 @@ import dagster as dg
 
 from dag_tools.asset_wrappers.dlt_assets_factory import destination_asset_key, written_table_name
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
-from dag_tools.components.dlt_pipeline.connections import resolve_destination_io_manager
+from dag_tools.components.dlt_pipeline.connections import (
+    resolve_destination_io_manager,
+    resolve_source_connection,
+)
 from dag_tools.utils.env import update_from_env
 
 _SHAPE = "{component: <path under defs>, pipeline: <pipeline key>}"
@@ -145,3 +148,22 @@ def _written_tables(where: str, ref: Mapping[str, Any], attrs: Mapping[str, Any]
         )
     override: Optional[str] = (attrs.get("pipeline_kwargs") or {}).get("table_name")
     return sorted({written_table_name(s, override) for s in sources})
+
+
+def resolve_references(
+    source_config: Dict[str, Any],
+    dest_config: Dict[str, Any],
+    pipelines: Mapping[str, Any],
+    context: Any,
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, List[dg.AssetKey]]]:
+    """Read every reference to another file, in the order the component reads them.
+
+    Returns ``(source_config, dest_config, pipelines, upstream_keys)`` with ``io_manager``,
+    ``upstream`` and ``connection`` replaced by what they name. The destination comes first,
+    because an upstream stage is read through the same function; the upstream comes before
+    ``connection``, which it refuses to sit beside. ``DltPipelineComponent.build_defs`` and
+    ``dagtools dlt`` both call this, so a local run resolves exactly what the deployment does.
+    """
+    dest_config, pipelines = resolve_destination_io_manager(dest_config, pipelines, context)
+    upstream_source, upstream_keys = resolve_upstream(source_config, pipelines, context)
+    return resolve_source_connection(upstream_source, context), dest_config, pipelines, upstream_keys

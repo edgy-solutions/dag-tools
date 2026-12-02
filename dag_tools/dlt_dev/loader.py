@@ -9,10 +9,15 @@ if any ONE of those components fails to import. This reads the YAML for one
 pipeline and builds that pipeline.
 
 THE ENV-VAR SUBSTITUTION IS DELIBERATELY SMALL. Component YAML resolves
-``{{ env.NAME }}`` through Dagster's component loader; this resolves the
-same form itself, because pulling in the loader would pull in the thing
-being avoided. Anything richer -- conditionals, filters, other Jinja --
-is not supported and says so rather than rendering something surprising.
+``{{ env.NAME }}`` and ``{{ env('NAME') }}`` through Dagster's component loader;
+``dag_tools.dev_defs`` resolves the same forms itself, because pulling in the
+loader would pull in the thing being avoided. Anything richer -- conditionals,
+filters, other Jinja -- is not supported and says so rather than rendering
+something surprising.
+
+REFERENCES TO OTHER COMPONENTS (``connection``, ``io_manager``, ``upstream``)
+are read from those components' defs.yaml by ``dag_tools.dev_defs.DevContext``
+and resolved by the functions the component itself runs.
 """
 from __future__ import annotations
 
@@ -21,73 +26,20 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import yaml
-
-
-ENV_TEMPLATE = re.compile(r"\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
-
-#: Jinja that is NOT a bare `{{ env.NAME }}`. Rendering it here would give a
-#: different answer than Dagster does, which is worse than refusing.
-UNSUPPORTED_TEMPLATE = re.compile(r"\{\{(?!\s*env\.[A-Za-z_][A-Za-z0-9_]*\s*\}\})")
-
-
-class DefsError(Exception):
-    """The defs file cannot be turned into a runnable pipeline."""
-
-
-def referenced_env_vars(raw: str, doc: Any = None) -> List[str]:
-    """Every environment variable this defs file needs, in both forms.
-
-    Config declares credentials two ways -- ``{{ env.NAME }}`` in the YAML
-    text and ``{env: NAME}`` as a mapping the factory resolves -- so
-    "what do I need to set" is derivable rather than something to
-    hand-maintain in a .env.example that drifts.
-    """
-    found = list(dict.fromkeys(ENV_TEMPLATE.findall(raw)))
-
-    def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            name = node.get("env")
-            if isinstance(name, str) and name not in found:
-                found.append(name)
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(doc if doc is not None else yaml.safe_load(raw))
-    return found
+from dag_tools.dev_defs import (  # noqa: F401  (re-exported: these names are this module's API)
+    ENV_TEMPLATE,
+    UNSUPPORTED_TEMPLATE,
+    DefsError,
+    DevContext,
+    defs_root as find_defs_root,
+    env_ref_names,
+    load_defs,
+    referenced_env_vars,
+)
 
 
 def missing_env_vars(names: List[str]) -> List[str]:
     return [n for n in names if not os.environ.get(n)]
-
-
-def load_defs(path: str) -> Tuple[Dict[str, Any], List[str]]:
-    """Parse a defs.yaml with ``{{ env.NAME }}`` resolved.
-
-    Returns ``(document, referenced_env_var_names)``. Unset variables
-    substitute as empty rather than raising here, so ``dagtools dlt env``
-    can report the whole list at once instead of one per run.
-    """
-    text = Path(path).read_text(encoding="utf-8")
-
-    unsupported = UNSUPPORTED_TEMPLATE.search(text)
-    if unsupported:
-        line = text[: unsupported.start()].count("\n") + 1
-        raise DefsError(
-            f"{path}:{line} uses templating beyond '{{{{ env.NAME }}}}'. Only "
-            f"that form is resolved here; anything else would render "
-            f"differently than Dagster does, and a config that means one "
-            f"thing locally and another when deployed is worse than a "
-            f"refusal."
-        )
-
-    names = referenced_env_vars(text)
-    resolved = ENV_TEMPLATE.sub(lambda m: os.environ.get(m.group(1), ""), text)
-    doc = yaml.safe_load(resolved) or {}
-    return doc, names
 
 
 def pipeline_names(doc: Dict[str, Any]) -> List[str]:
@@ -101,8 +53,13 @@ def build_runnables_from_defs(
     destination: Optional[str] = None,
     limit: Optional[int] = None,
     tables: Optional[List[str]] = None,
+    defs_root: Optional[str] = None,
 ):
     """Turn one pipeline in a defs.yaml into ``DltRunnable`` objects.
+
+    A ``connection``, ``io_manager`` or ``upstream`` that names another component is read
+    from that component's defs.yaml under ``defs_root`` (default: the nearest ``defs``
+    folder above ``path``), by the same functions the component runs when Dagster loads it.
 
     Imported lazily so ``dagtools`` subcommands that have nothing to do
     with dlt keep working in an install without the orchestrator extra.
@@ -130,30 +87,7 @@ def build_runnables_from_defs(
             f"{', '.join(sorted(pipelines)) or '<none>'}"
         )
 
-    # source_config.connection is also a source kind's own block (SystemLink);
-    # only {component, name} names another file. io_manager has no other meaning.
-    source_ref = (attributes.get("source_config") or {}).get("connection")
-    for section, key, refers in (
-        ("source_config", "connection",
-         isinstance(source_ref, dict) and set(source_ref) == {"component", "name"}),
-        ("dest_config", "io_manager", "io_manager" in (attributes.get("dest_config") or {})),
-    ):
-        if refers:
-            raise DefsError(
-                f"{path}: {section}.{key} names another component. These references "
-                f"are read when Dagster loads the code location; `dagtools dlt` does "
-                f"not read them yet. Run the pipeline through Dagster, or write the "
-                f"settings out in {section} for a local run."
-            )
-
-    upstream_ref = (attributes.get("source_config") or {}).get("upstream")
-    if isinstance(upstream_ref, dict) and set(upstream_ref) == {"component", "pipeline"}:
-        raise DefsError(
-            f"{path}: source_config.upstream names another component. These references "
-            f"are read when Dagster loads the code location; `dagtools dlt` does "
-            f"not read them yet. Run the pipeline through Dagster, or write the "
-            f"settings out in source_config for a local run."
-        )
+    source_config, dest_config, pipelines = _resolve_references(path, attributes, pipelines, defs_root)
 
     attrs = dict(pipelines[pipeline])
     declared_sources = list(attrs.pop("sources", []) or [])
@@ -182,7 +116,6 @@ def build_runnables_from_defs(
     from dag_tools.asset_wrappers.row_filters import callback_for
     from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
 
-    source_config = attributes.get("source_config") or {}
     query_callback = callback_for(
         pipeline, attrs.pop("row_filters", None), sources,
         builds_sql_query=(
@@ -209,13 +142,72 @@ def build_runnables_from_defs(
 
     return build_dlt_runnables(
         sources,
-        attributes.get("source_config") or {},
-        attributes.get("dest_config") or {},
+        source_config,
+        dest_config,
         DltAssetGroupConfig(**kwargs),
         query_callback=query_callback,
         staging_config=attributes.get("staging_config"),
         destination_override=destination_override,
     )
+
+
+def _has_reference(attributes: Dict[str, Any]) -> bool:
+    from dag_tools.components.dlt_pipeline.connections import is_reference
+    from dag_tools.components.dlt_pipeline.upstream import is_upstream
+
+    source = attributes.get("source_config") or {}
+    return (
+        # source_config.connection is also a source kind's own block (SystemLink);
+        # only {component, name} names another file. io_manager has no other meaning.
+        is_reference(source.get("connection"))
+        or is_upstream(source.get("upstream"))
+        or "io_manager" in (attributes.get("dest_config") or {})
+    )
+
+
+def _resolve_references(
+    path: str,
+    attributes: Dict[str, Any],
+    pipelines: Dict[str, Any],
+    root: Optional[str],
+    context: Optional[DevContext] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """``(source_config, dest_config, pipelines)`` with every reference to another file read."""
+    source_config = attributes.get("source_config") or {}
+    dest_config = attributes.get("dest_config") or {}
+    if not _has_reference(attributes):
+        return source_config, dest_config, pipelines
+    from dag_tools.components.dlt_pipeline.upstream import resolve_references
+
+    context = context or DevContext(find_defs_root(path, root))
+    try:
+        source_config, dest_config, pipelines, _keys = resolve_references(
+            source_config, dest_config, pipelines, context
+        )
+    except ValueError as error:
+        raise DefsError(f"{path}: {error}") from error
+    return source_config, dest_config, pipelines
+
+
+def all_env_vars(path: str, defs_root: Optional[str] = None) -> List[str]:
+    """Every variable the file needs, including those of the components it names.
+
+    A connection, an IO manager resource or an upstream stage lives in another file, so its
+    variables are found by reading what the references resolve to.
+    """
+    doc, names = load_defs(path)
+    attributes = doc.get("attributes") or {}
+    if not _has_reference(attributes):
+        return names
+    context = DevContext(find_defs_root(path, defs_root))
+    source_config, dest_config, _p = _resolve_references(
+        path, attributes, attributes.get("pipelines") or {}, None, context
+    )
+    found = list(names)
+    for name in [*context.template_env, *env_ref_names([source_config, dest_config])]:
+        if name not in found:
+            found.append(name)
+    return found
 
 
 def _destination(spec: Optional[str]):

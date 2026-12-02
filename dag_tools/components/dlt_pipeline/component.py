@@ -15,8 +15,7 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
-from .connections import resolve_destination_io_manager, resolve_source_connection
-from .upstream import resolve_upstream
+from .upstream import resolve_references
 from .row_count_check import build_row_count_checks
 from .schedule import build_pipeline_schedule
 
@@ -77,15 +76,11 @@ class DltPipelineComponent(Component, Resolvable, Model):
             "jobs": [], "schedules": [], "sensors": [], "asset_checks": [],
         }
         claimed: Dict[Tuple[str, str], Tuple[str, str]] = {}
-        # Both references read another file, so they are resolved here, before
+        # Every reference reads another file, so they are resolved here, before
         # anything downstream looks at source_config or dest_config.
-        dest_config, pipelines = resolve_destination_io_manager(
-            self.dest_config, self.pipelines, context
+        resolved_source, dest_config, pipelines, upstream_keys = resolve_references(
+            self.source_config, self.dest_config, self.pipelines, context
         )
-        # An upstream stage decides the login, the schema and each table's asset
-        # key; it is read before ``connection``, which it refuses to sit beside.
-        upstream_source, upstream_keys = resolve_upstream(self.source_config, pipelines, context)
-        resolved_source = resolve_source_connection(upstream_source, context)
         kind = resolve_source_kind(resolved_source)
         source_config = kind.localize(resolved_source, context.path)
 

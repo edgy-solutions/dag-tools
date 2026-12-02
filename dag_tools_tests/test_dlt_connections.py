@@ -14,7 +14,7 @@ pytest.importorskip("yaml")
 
 from dag_tools.components.connections import ConnectionsComponent  # noqa: E402
 from dag_tools.components.dlt_pipeline import DltPipelineComponent  # noqa: E402
-from dag_tools.dlt_dev import DefsError, build_runnables_from_defs  # noqa: E402
+from dag_tools.dlt_dev import build_runnables_from_defs  # noqa: E402
 from dag_tools.io_managers.sql import _source_fns, get_source_fn_default  # noqa: E402
 
 HAS_LOAD_COMPONENT = hasattr(ComponentLoadContext, "load_component")
@@ -249,27 +249,6 @@ def test_an_account_becomes_a_host(captured: List[Dict[str, Any]], tmp_path: Pat
 
 
 # 5. the dev loader ----------------------------------------------------------------------------------
-
-@pytest.mark.parametrize(
-    "section,key,value",
-    [("source_config", "connection", PG), ("dest_config", "io_manager", IO)],
-)
-def test_the_dev_loader_refuses_the_references_by_name(
-    section: str, key: str, value: Dict[str, Any], tmp_path: Path
-) -> None:
-    import yaml
-
-    attributes: Dict[str, Any] = {
-        "source_config": {"drivername": "sqlite", "credentials": "sqlite:///x.db"},
-        "dest_config": {"type": "duckdb", "credentials": "x.duckdb"},
-        "pipelines": {"p": {"sources": ["orders"]}},
-    }
-    attributes[section] = {**attributes[section], key: value}
-    path = tmp_path / "defs.yaml"
-    path.write_text(yaml.safe_dump({"type": "dag_tools.DltPipelineComponent", "attributes": attributes}))
-    with pytest.raises(DefsError, match=rf"{section}\.{key} names another component.*dagtools dlt"):
-        build_runnables_from_defs(str(path))
-
 
 def test_the_dev_loader_leaves_a_source_kinds_own_connection_block_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

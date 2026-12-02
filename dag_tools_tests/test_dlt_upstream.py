@@ -14,7 +14,6 @@ pytest.importorskip("yaml")
 
 from dag_tools.components.connections import ConnectionsComponent  # noqa: E402
 from dag_tools.components.dlt_pipeline import DltPipelineComponent  # noqa: E402
-from dag_tools.dlt_dev import DefsError, build_runnables_from_defs  # noqa: E402
 from dag_tools_tests.test_dlt_connections import (  # noqa: E402,F401
     CONNECTIONS, HAS_LOAD_COMPONENT, captured,
 )
@@ -231,22 +230,6 @@ def test_the_downstream_asset_depends_on_the_upstream_asset(tmp_path: Path, pg_e
     assert graph.get(down_key).parent_keys == {up_key}
     order = list(graph.toposorted_asset_keys)
     assert order.index(up_key) < order.index(down_key)
-
-
-# 5. the dev loader -------------------------------------------------------------------------------
-
-def test_the_dev_loader_refuses_the_reference_by_name(tmp_path: Path) -> None:
-    import yaml
-
-    attributes: Dict[str, Any] = {
-        "source_config": {"upstream": UP},
-        "dest_config": {"type": "duckdb", "credentials": "x.duckdb"},
-        "pipelines": {"p": {"sources": ["orders"]}},
-    }
-    path = tmp_path / "defs.yaml"
-    path.write_text(yaml.safe_dump({"type": "dag_tools.DltPipelineComponent", "attributes": attributes}))
-    with pytest.raises(DefsError, match=r"source_config\.upstream names another component.*dagtools dlt"):
-        build_runnables_from_defs(str(path))
 
 
 # 6. nothing changes without `upstream` --------------------------------------------------------------
