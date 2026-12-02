@@ -1,0 +1,20 @@
+{
+  "git_sha": "ce84426e70662d4b9f4c2265071ab65b23225db5",
+  "images": [
+    {
+      "digest": "sha256:cdb423da0f84ca7d032cd0546ef14fd18ba21ec79e26cf6e52c59588b2c555ed",
+      "repository": "ghcr.io/edgy-solutions/dag-tools/central-gateway"
+    },
+    {
+      "digest": "sha256:0bfa19c11a08449f8e5f0bd81bc8c440196e7dbfa43873959fa60d97ba1dfd5d",
+      "repository": "ghcr.io/edgy-solutions/dag-tools/restate-worker"
+    },
+    {
+      "digest": "sha256:a7b3e8ffb108d5775f56235e9685443e07fa147703dd7b6f0ae1b2da685e5214",
+      "repository": "ghcr.io/edgy-solutions/dag-tools/user-deployment"
+    }
+  ],
+  "recorded_at": "2026-12-02T06:03:20.551514Z",
+  "repo": "dag-tools",
+  "schema_version": 1
+}
