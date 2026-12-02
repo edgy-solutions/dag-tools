@@ -24,6 +24,15 @@
 ### 6. Backwards Compatibility
 - Since other repositories (like `pub-tools`) depend on `dag-tools`, **DO NOT** make breaking changes to function signatures or export names without explicit approval from the user. 
 - If adding a new feature to an existing shared component, make the new parameters optional with sensible defaults.
+- **A local Dagster 1.10.19 floor environment is built from CI's install list, unchanged.** That list is the step
+  "Install with dagster pinned to the floor" in the `dagster-floor` job of `.github/workflows/test.yml`. It includes
+  `acryl-datahub>=1.3.1,<1.4` and `acryl-datahub-dagster-plugin>=1.3.1,<1.4`, which are the pins of the `datahub`
+  extra. Leave them out and 23 tests fail on `name 'DatasetUrn' is not defined`. Ten fail directly. In the other
+  thirteen, `create_dlt_assets` catches the NameError, prints "could not be instantiated" and drops the dlt asset
+  group. The 23 failures look like a Windows difference, but they are not one. On Windows, with uv:
+  `uv venv --python 3.11 <dir>`, then `uv pip install --python <dir>/Scripts/python.exe` followed by that step's
+  arguments, then run the suite through the lock with that interpreter and `--ignore=dag_tools_tests/test_s3_sensor.py`.
+  Measured on 2026-12-02 at 6199ef7: Windows had 4387 passed and 29 skipped; CI had 4385 passed and 31 skipped.
 
 ### 7. Maintaining the Documentation Trifecta
 As an agent operating on this project, part of your job is self-maintenance of the AI guardrails.
