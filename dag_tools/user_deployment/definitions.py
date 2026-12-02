@@ -4,7 +4,7 @@ Single demo-mode switch (``DAG_TOOLS_DEMO_MODE``) selects which surface
 this deployment exposes:
 
 * ``on`` (``true`` / ``1`` / ``yes``) — registers the synthetic
-  ``mesh_demo_customers``, ``ev_fixture`` and ``program_b_versions``
+  ``mesh_demo_customers``, ``ev_fixture`` and ``ev_versions``
   datasets from ``mesh_demo_assets.py``. Used in
   sandbox / dev clusters where the bar-chart demo must remain
   exercised.
