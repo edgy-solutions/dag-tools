@@ -130,6 +130,22 @@ def build_runnables_from_defs(
             f"{', '.join(sorted(pipelines)) or '<none>'}"
         )
 
+    # source_config.connection is also a source kind's own block (SystemLink);
+    # only {component, name} names another file. io_manager has no other meaning.
+    source_ref = (attributes.get("source_config") or {}).get("connection")
+    for section, key, refers in (
+        ("source_config", "connection",
+         isinstance(source_ref, dict) and set(source_ref) == {"component", "name"}),
+        ("dest_config", "io_manager", "io_manager" in (attributes.get("dest_config") or {})),
+    ):
+        if refers:
+            raise DefsError(
+                f"{path}: {section}.{key} names another component. These references "
+                f"are read when Dagster loads the code location; `dagtools dlt` does "
+                f"not read them yet. Run the pipeline through Dagster, or write the "
+                f"settings out in {section} for a local run."
+            )
+
     attrs = dict(pipelines[pipeline])
     declared_sources = list(attrs.pop("sources", []) or [])
     sources = list(tables) if tables else declared_sources

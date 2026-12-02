@@ -10,3 +10,4 @@
 - **The result equals the hand-written resource.** The tests compare type and `model_dump()` with the Python the component replaces.
 - **A connection in another file needs `context.load_component` (Dagster 1.11+).** The path is under `defs`, not relative to the file. On 1.10 it is refused by name, with the installed version. There is no YAML-reading fallback. The path must be a `ConnectionsComponent`.
 - **`connection_settings(name)` is the accessor for other components.** Templates resolved, env references already `EnvVar`.
+- **Two raw accessors keep `{env: NAME}` as written, for consumers that resolve env themselves (dlt).** `connection_config(name)` is the connection's settings; `resource_config(key, context=None)` is `(class, merged settings)`, the connection first and the entry's own keys on top, `class`/`connection` removed. `connection_settings` and `build_defs` go through them and then apply `update_from_env(eval=False)`, so there is one path.
