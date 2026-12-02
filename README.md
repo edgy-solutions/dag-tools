@@ -121,6 +121,29 @@ There are **three** ways to size a pipeline's k8s resources, all landing on the 
 
 For Python callers of `create_dlt_assets`, the same helper is available directly: `dag_tools.utils.k8s.resolve_k8s_resource_tags("<PREFIX>")`.
 
+**Source login and destination from `ConnectionsComponent`.** A dlt component can name a shared connection for its source and an SQL IO manager for its destination, so dlt writes where that IO manager reads. Both references need Dagster 1.11+ (`load_component`) and are not read by `dagtools dlt`.
+
+```yaml
+# connections/defs.yaml
+type: dag_tools.components.connections.component.ConnectionsComponent
+attributes:
+  connections:
+    pg: {protocol: postgresql, host: {env: PG_HOST}, port: 5432, database: warehouse,
+         username: {env: PG_USER}, password: {env: PG_PASSWORD}}
+  resources:
+    landing_io_manager: {class: sql, connection: pg, schema: landing, get_source_fn: dlt}
+---
+# ingest/defs.yaml
+type: dag_tools.components.dlt_pipeline.component.DltPipelineComponent
+attributes:
+  source_config: {connection: {component: connections, name: pg}, schema: src}
+  dest_config: {io_manager: {component: connections, name: landing_io_manager}}
+  pipelines:
+    orders_p: {sources: [orders]}
+```
+
+The IO manager's `schema` becomes each pipeline's `dest_schema` and its key the `io_manager_key`; `get_source_fn: dlt` is required. A pipeline that writes a different value, or connection keys next to `io_manager`, is refused. Write `port` as a number: the IO manager's `port` is an int, which `{env:}` cannot fill yet.
+
 ### 2. DBT Project Component
 Expose fully compiled DBT projects directly to Dagster with automatic Datahub integration native to the project component:
 

@@ -308,6 +308,8 @@ dev = [
     "dagster-webserver",
     "pytest",
     "moto[s3]>=5",
+    # Postgres binaries for the dlt write-then-read test
+    "pgserver",
 ]
 # Everything, and it installs. This used to fail with a resolver error
 # because the datahub pin and dagster-dbt disagreed about sqlglot -- see

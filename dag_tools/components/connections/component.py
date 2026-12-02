@@ -147,11 +147,35 @@ class ConnectionsComponent(Component, Resolvable, Model):
     `arrow`, `delta` or a dotted path. `connection` is a name in `connections`, or
     `{component: <path under defs>, name: <name>}` for another ConnectionsComponent."""
 
-    def connection_settings(self, name: str) -> Dict[str, Any]:
-        """The connection's settings, `{env: NAME}` already turned into `EnvVar`."""
+    def connection_config(self, name: str) -> Dict[str, Any]:
+        """The connection's settings as written: templates resolved, `{env: NAME}` kept as that dict.
+
+        For a consumer that resolves env references itself (dlt does).
+        """
         if name not in self.connections:
             raise ValueError(f"unknown connection {name!r}; available: {sorted(self.connections)}")
-        return update_from_env(dict(self.connections[name]), eval=False) or {}
+        return dict(self.connections[name])
+
+    def connection_settings(self, name: str) -> Dict[str, Any]:
+        """The connection's settings, `{env: NAME}` already turned into `EnvVar`."""
+        return update_from_env(self.connection_config(name), eval=False) or {}
+
+    def resource_config(
+        self, key: str, context: Optional[ComponentLoadContext] = None
+    ) -> Tuple[Type[Any], Dict[str, Any]]:
+        """The entry's class and its merged settings (its connection, then its own keys on top).
+
+        `class` and `connection` are removed and `{env: NAME}` is kept as written.
+        A connection in another file needs ``context``.
+        """
+        if key not in self.resources:
+            raise ValueError(f"unknown resource {key!r}; available: {sorted(self.resources)}")
+        where = f"resources.{key}"
+        body = dict(self.resources[key])
+        cls = _resolve_class(where, body.pop("class", None))
+        ref = body.pop("connection", None)
+        base = self._connection_for(where, ref, context) if ref is not None else {}
+        return cls, {**base, **body}
 
     def _connection_for(self, where: str, ref: Any, context: Optional[ComponentLoadContext]) -> Dict[str, Any]:
         if isinstance(ref, str):
@@ -159,7 +183,7 @@ class ConnectionsComponent(Component, Resolvable, Model):
                 raise ValueError(
                     f"{where}: unknown connection {ref!r}; available: {sorted(self.connections)}"
                 )
-            return self.connection_settings(ref)
+            return self.connection_config(ref)
         if isinstance(ref, Mapping) and set(ref) == {"component", "name"}:
             loader = getattr(context, "load_component", None)
             if loader is None:
@@ -173,7 +197,7 @@ class ConnectionsComponent(Component, Resolvable, Model):
                     f"{where}: {ref['component']!r} is a {type(other).__name__}, not a ConnectionsComponent"
                 )
             try:
-                return other.connection_settings(ref["name"])
+                return other.connection_config(ref["name"])
             except ValueError as error:
                 raise ValueError(f"{where}: {error}") from error
         raise ValueError(
@@ -185,14 +209,10 @@ class ConnectionsComponent(Component, Resolvable, Model):
         if not self.connections and not self.resources:
             raise ValueError("ConnectionsComponent needs `connections` or `resources`")
         built: Dict[str, Any] = {}
-        for key, entry in self.resources.items():
-            where = f"resources.{key}"
-            body = dict(entry)
-            cls = _resolve_class(where, body.pop("class", None))
-            ref = body.pop("connection", None)
-            base = self._connection_for(where, ref, context) if ref is not None else {}
-            settings = {**base, **(update_from_env(body, eval=False) or {})}
-            built[key] = _construct(cls, _render(where, cls, settings))
+        for key in self.resources:
+            cls, merged = self.resource_config(key, context)
+            settings = update_from_env(merged, eval=False) or {}
+            built[key] = _construct(cls, _render(f"resources.{key}", cls, settings))
         return dg.Definitions(resources=built)
 
 

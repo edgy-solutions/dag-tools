@@ -110,6 +110,31 @@ def get_source_fn_default(path: Sequence[str]) -> str:
     return path[0]
 
 
+def get_source_fn_dlt(path: Sequence[str]) -> str:
+    """Resolver for assets that dlt wrote: ``schema.table`` from the key's last two segments.
+
+    dlt asset keys are ``["dlt", <dest database>, <dest schema>, <table>]``, with
+    extra distinction segments after ``"dlt"`` when the key would otherwise equal
+    its source's. The default resolver reads the first segment as the schema, which
+    here is ``"dlt"``, so it would read a table dlt never wrote. This one takes the
+    last two. A key with fewer than four segments (no database/schema) returns the
+    table alone. Selected with ``get_source_fn: dlt``; a deployment can still
+    replace it with ``set_source_fn_for_asset_class("dlt", ...)``.
+
+    Examples::
+
+        ["dlt", "warehouse", "landing", "orders"]         -> "landing.orders"
+        ["dlt", "x", "warehouse", "landing", "orders"]    -> "landing.orders"
+        ["orders"]                                        -> "orders"
+    """
+    if len(path) >= 4:
+        return f"{path[-2]}.{path[-1]}"
+    return path[-1]
+
+
+_source_fns["dlt"] = get_source_fn_dlt
+
+
 class SQLConfig(Config):
     """Connection configuration for ``SQLIOManager``.
 
