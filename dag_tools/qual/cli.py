@@ -1615,35 +1615,70 @@ def _require_dlt_extra():
         raise typer.Exit(code=2)
 
 
-@dlt_app.command("env")
-def dlt_env(
-    defs: str = typer.Option(..., "--defs", help="Path to the component's defs.yaml."),
-):
-    """List the environment variables this defs file needs, and which are unset.
+_DEFS_ROOT_OPTION = typer.Option(
+    None, "--defs-root",
+    help=(
+        "The folder component paths are relative to, for a defs file that names "
+        "another component. Default: the nearest folder named `defs` above the file."
+    ),
+)
+_ENV_FILE_OPTION = typer.Option(
+    None, "--env-file",
+    help="A .env file to load first; it never overrides a variable already set. Default: ./.env if present.",
+)
 
-    Derived from the file itself -- both `{{ env.NAME }}` and `{env: NAME}`
-    -- so it cannot drift the way a hand-written .env.example does.
-    """
-    from dag_tools.dlt_dev import DefsError, missing_env_vars, referenced_env_vars
-    from pathlib import Path as _Path
+
+def _load_env_file_or_exit(env_file: Optional[str]) -> None:
+    from dag_tools.dev_defs import DefsError, load_env_file
 
     try:
-        raw = _Path(defs).read_text(encoding="utf-8")
-    except OSError as e:
-        typer.secho(f"cannot read {defs}: {e}", fg=typer.colors.RED)
+        load_env_file(env_file)
+    except DefsError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
         raise typer.Exit(code=2)
 
-    names = referenced_env_vars(raw)
-    if not names:
-        typer.echo(f"{defs} references no environment variables.")
-        return
+
+def _report_env(defs: str, names: List[str]) -> List[str]:
+    """Print set / MISSING for each name; returns the missing ones."""
+    from dag_tools.dlt_dev import missing_env_vars
 
     missing = set(missing_env_vars(names))
     for name in names:
         state = "MISSING" if name in missing else "set"
         colour = typer.colors.RED if name in missing else typer.colors.GREEN
         typer.secho(f"  {state:8s} {name}", fg=colour)
+    return [n for n in names if n in missing]
 
+
+@dlt_app.command("env")
+def dlt_env(
+    defs: str = typer.Option(..., "--defs", help="Path to the component's defs.yaml."),
+    defs_root: Optional[str] = _DEFS_ROOT_OPTION,
+    env_file: Optional[str] = _ENV_FILE_OPTION,
+):
+    """List the environment variables this defs file needs, and which are unset.
+
+    Derived from the file itself -- `{{ env.NAME }}`, `{{ env('NAME') }}` and
+    `{env: NAME}` -- and from the connections, IO manager resources and upstream
+    stage it names, so it cannot drift the way a hand-written .env.example does.
+    """
+    from dag_tools.dlt_dev import DefsError, all_env_vars
+
+    _load_env_file_or_exit(env_file)
+    try:
+        names = all_env_vars(defs, defs_root=defs_root)
+    except OSError as e:
+        typer.secho(f"cannot read {defs}: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+    except DefsError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+
+    if not names:
+        typer.echo(f"{defs} references no environment variables.")
+        return
+
+    missing = _report_env(defs, names)
     if missing:
         typer.secho(
             f"\n{len(missing)} of {len(names)} unset. For a local loop you "
@@ -1683,11 +1718,14 @@ def dlt_run(
             "writing anywhere."
         ),
     ),
+    defs_root: Optional[str] = _DEFS_ROOT_OPTION,
+    env_file: Optional[str] = _ENV_FILE_OPTION,
 ):
     """Build and run one pipeline from its defs.yaml."""
     _require_dlt_extra()
     from dag_tools.dlt_dev import DefsError, build_runnables_from_defs
 
+    _load_env_file_or_exit(env_file)
     try:
         runnables = build_runnables_from_defs(
             defs,
@@ -1695,6 +1733,7 @@ def dlt_run(
             destination=destination,
             limit=limit,
             tables=[t.strip() for t in tables.split(",") if t.strip()] if tables else None,
+            defs_root=defs_root,
         )
     except DefsError as e:
         typer.secho(str(e), fg=typer.colors.RED)
@@ -1709,6 +1748,97 @@ def dlt_run(
         )
         info = unit.extract() if extract_only else unit.run()
         typer.echo(str(info))
+
+
+# ---------------------------------------------------------------------------
+# dbt — the native CLI, with the variables the component derives
+# ---------------------------------------------------------------------------
+
+dbt_app = typer.Typer(
+    name="dbt",
+    help=(
+        "Run the native dbt CLI for a CustomDbtProjectComponent's defs.yaml, with "
+        "the variables the component derives (profile_env, and a connection or "
+        "io_manager reference) set for dbt only. Replaces hand-kept DBT_* lines in .env."
+    ),
+    no_args_is_help=True,
+)
+app.add_typer(dbt_app)
+
+
+def _require_dbt_extra() -> None:
+    """dagster-dbt and dbt live in the orchestrator extra, not [qual]."""
+    try:
+        import dagster_dbt  # noqa: F401
+        from dag_tools.dbt_dev import dbt_environment  # noqa: F401
+    except ImportError as e:
+        typer.secho(
+            f"`dagtools dbt` needs the orchestrator extra (dagster-dbt and dbt), "
+            f"which `[qual]` does not install: {e}\n"
+            f"    pip install 'edgy-dag-tools[orchestrator]'",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(code=2)
+
+
+@dbt_app.command("env")
+def dbt_env(
+    defs: str = typer.Option(..., "--defs", help="Path to the dbt component's defs.yaml."),
+    defs_root: Optional[str] = _DEFS_ROOT_OPTION,
+    env_file: Optional[str] = _ENV_FILE_OPTION,
+):
+    """List the environment variables this dbt component needs, and which are unset.
+
+    The `{env: NAME}` entries of `profile_env` and of the connection or IO manager
+    resource it names.
+    """
+    _require_dbt_extra()
+    from dag_tools.dbt_dev import dbt_env_vars
+    from dag_tools.dev_defs import DefsError
+
+    _load_env_file_or_exit(env_file)
+    try:
+        names = dbt_env_vars(defs, defs_root)
+    except OSError as e:
+        typer.secho(f"cannot read {defs}: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+    except DefsError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+
+    if not names:
+        typer.echo(f"{defs} references no environment variables.")
+        return
+    missing = _report_env(defs, names)
+    if missing:
+        typer.secho(f"\n{len(missing)} of {len(names)} unset.", fg=typer.colors.YELLOW)
+        raise typer.Exit(code=1)
+
+
+@dbt_app.command(
+    "run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def dbt_run(
+    ctx: typer.Context,
+    defs: str = typer.Option(..., "--defs", help="Path to the dbt component's defs.yaml."),
+    defs_root: Optional[str] = _DEFS_ROOT_OPTION,
+    env_file: Optional[str] = _ENV_FILE_OPTION,
+):
+    """Run `dbt <args>` for the project the defs.yaml names: `dagtools dbt run --defs X -- build`."""
+    _require_dbt_extra()
+    from dag_tools.dbt_dev import run_dbt
+    from dag_tools.dev_defs import DefsError
+
+    _load_env_file_or_exit(env_file)
+    try:
+        code = run_dbt(defs, list(ctx.args), defs_root)
+    except OSError as e:
+        typer.secho(f"cannot read {defs}: {e}", fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+    except DefsError as e:
+        typer.secho(str(e), fg=typer.colors.RED)
+        raise typer.Exit(code=2)
+    raise typer.Exit(code=code)
 
 
 if __name__ == "__main__":
