@@ -188,7 +188,7 @@ class ConnectionsComponent(Component, Resolvable, Model):
             loader = getattr(context, "load_component", None)
             if loader is None:
                 raise ValueError(
-                    f"{where}: a connection in another file needs Dagster 1.11 or newer; "
+                    f"{where}: a connection in another file needs Dagster 1.12.3 or newer; "
                     f"Dagster {dg.__version__} is installed"
                 )
             other = loader(ref["component"])

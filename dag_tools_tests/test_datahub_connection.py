@@ -196,7 +196,7 @@ def test_dbt_a_hand_built_component_with_a_reference_is_refused_by_name(project_
 
 
 def test_dbt_on_dagster_1_10_the_reference_is_refused_by_name(project_dir: Path) -> None:
-    with pytest.raises(ValueError, match=rf"needs Dagster 1\.11 or newer; Dagster {dg.__version__} is installed"):
+    with pytest.raises(ValueError, match=rf"needs Dagster 1\.12\.3 or newer; Dagster {dg.__version__} is installed"):
         # Dagster 1.10 has no `load_component`; on 1.13 `load` reads the attribute, so ask `_derive_datahub`.
         component = CustomDbtProjectComponent.resolve_from_dict(
             attributes(project_dir, datahub_config={"connection": REF})
@@ -257,5 +257,5 @@ def test_lineage_a_hand_built_component_with_a_reference_is_refused_by_name() ->
 
 
 def test_lineage_on_dagster_1_10_the_reference_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(ValueError, match=rf"needs Dagster 1\.11 or newer; Dagster {dg.__version__} is installed"):
+    with pytest.raises(ValueError, match=rf"needs Dagster 1\.12\.3 or newer; Dagster {dg.__version__} is installed"):
         _lineage(monkeypatch, {"connection": REF}, can_load=False)

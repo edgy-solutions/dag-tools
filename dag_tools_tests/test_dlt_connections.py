@@ -206,7 +206,7 @@ def test_a_component_that_is_not_connections_is_refused(tmp_path: Path) -> None:
 
 def test_a_dagster_without_load_component_is_refused_by_name(tmp_path: Path) -> None:
     _refused(_component(), tmp_path,
-             rf"needs Dagster 1\.11 or newer; Dagster {dg.__version__} is installed", can_load=False)
+             rf"needs Dagster 1.12.3 or newer; Dagster {dg.__version__} is installed", can_load=False)
 
 
 def test_the_default_resolver_would_have_read_another_table() -> None:
@@ -338,7 +338,7 @@ def postgres() -> Any:
         yield server
 
 
-@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.11 or newer")
+@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.12.3 or newer")
 def test_what_dlt_writes_the_io_manager_reads(
     postgres: Dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

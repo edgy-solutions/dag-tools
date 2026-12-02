@@ -15,7 +15,9 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
-from .upstream import resolve_references
+from dag_tools.utils.settings import Settings
+from .source_keys import pipeline_sources
+from .upstream import PIPELINE_METADATA, resolve_references
 from .row_count_check import build_row_count_checks
 from .schedule import build_pipeline_schedule
 
@@ -64,17 +66,25 @@ class DltPipelineComponent(Component, Resolvable, Model):
     instantiates all necessary DLT wrapped `@multi_asset` resources natively.
     """
 
-    source_config: Dict[str, Any]
-    """The source database/credential configuration."""
+    source_config: Settings
+    """The source database/credential configuration. Quoted strings stay strings
+    (``"5432"`` is not 5432); templates (``{{ env('PORT') }}``) still render."""
 
-    dest_config: Dict[str, Any]
-    """The destination system credential configuration."""
+    dest_config: Settings
+    """The destination system credential configuration. Read as written, like source_config."""
 
-    staging_config: Optional[Dict[str, Any]] = None
-    """Optional object detailing the staging bucket/filesystem."""
+    staging_config: Optional[Settings] = None
+    """Optional object detailing the staging bucket/filesystem. Read as written."""
 
     pipelines: Dict[str, Any] = {}
-    """A map of distinct pipeline configurations (e.g. fast_refresh, slow_refresh)."""
+    """A map of distinct pipeline configurations (e.g. fast_refresh, slow_refresh).
+
+    A pipeline reads tables by name (``sources``), or by the asset keys an earlier
+    stage wrote (``source_keys``: strings such as ``"dlt/staging/stage_one/orders"``,
+    each at least database/schema/table). Use ``source_keys`` when
+    ``source_config.upstream`` cannot derive the upstream; one pipeline sets one of
+    ``sources``, ``source_keys`` or ``upstream``.
+    """
 
     def build_defs(self, context: ComponentLoadContext) -> Definitions:
         """Dynamically generates all `@multi_asset` DLT pipelines defined in the component."""
@@ -84,6 +94,9 @@ class DltPipelineComponent(Component, Resolvable, Model):
             "jobs": [], "schedules": [], "sensors": [], "asset_checks": [],
         }
         claimed: Dict[Tuple[str, str], Tuple[str, str]] = {}
+        # Refused before any reference is read, so the message names the pipeline.
+        for key_, attrs_ in self.pipelines.items():
+            pipeline_sources(key_, dict(attrs_), self.source_config)
         # Every reference reads another file, so they are resolved here, before
         # anything downstream looks at source_config or dest_config.
         resolved_source, dest_config, pipelines, upstream_keys = resolve_references(
@@ -95,7 +108,13 @@ class DltPipelineComponent(Component, Resolvable, Model):
         for pipeline_key, pipeline_attrs in pipelines.items():
             
             pipeline_attrs = dict(pipeline_attrs)
-            sources = pipeline_attrs.pop("sources", [])
+            # Table names for table_config and row_filters, and what create_dlt_assets
+            # reads: names, or AssetKeys when source_keys is set.
+            read_from, sources = pipeline_sources(
+                pipeline_key, pipeline_attrs, self.source_config
+            )
+            pipeline_attrs.pop("sources", None)
+            pipeline_attrs.pop("source_keys", None)
             # These four are component-only keys and MUST be popped before
             # DltAssetGroupConfig, which now refuses unknown keys: an unpopped
             # one fails the load rather than silently disabling its feature.
@@ -145,13 +164,24 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 # Asset keys, when an upstream wrote the tables: that is the
                 # per-table dependency, and it reaches the multi_asset's specs
                 # before the asset is built.
-                sources=upstream_keys.get(pipeline_key) or sources,
+                sources=upstream_keys.get(pipeline_key) or read_from,
                 source_config=source_config,
                 dest_config=dest_config,
                 config=pydantic_config,
                 staging_config=self.staging_config,
                 query_callback=query_callback,
             )
+            # Which pipeline built each asset, so a stage that reads these tables
+            # (``source_config.upstream``) finds them in the built assets.
+            assets = [
+                a.map_asset_specs(
+                    lambda spec, key_=pipeline_key: spec.merge_attributes(
+                        metadata={PIPELINE_METADATA: key_}
+                    )
+                )
+                if isinstance(a, AssetsDefinition) else a
+                for a in assets
+            ]
             _claim_names(
                 claimed, pipeline_key, pydantic_config.name,
                 [("op", a.op.name) for a in assets if isinstance(a, AssetsDefinition)],

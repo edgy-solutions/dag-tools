@@ -2,7 +2,7 @@ import logging
 import os
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 
 import dlt
 from dlt.common.configuration.specs.azure_credentials import AzureCredentials
@@ -331,6 +331,15 @@ def add_dlt_schedules(
         add_dlt_schedule(dlt_assets, schedules, schedule)
 
 
+def driver_name(config: Mapping[str, Any]) -> str:
+    """The driver a source or destination config names.
+
+    ``drivername``, or its spellings ``protocol`` (an IO manager entry's word)
+    and ``resource``; empty when none is written.
+    """
+    return config.get("drivername") or config.get("protocol") or config.get("resource", "")
+
+
 def config_to_credentials(
     config: Dict[str, Any], kinds: Optional[List[str]] = None
 ) -> Any:
@@ -338,7 +347,7 @@ def config_to_credentials(
     if kinds is None:
         kinds = []
 
-    drivername = config.get("drivername") or config.get("protocol") or config.get("resource", "")
+    drivername = driver_name(config)
 
     # If not explicitly set, try to infer drivername from a 'credentials' string
     if not drivername and config.get("credentials") and isinstance(config.get("credentials"), str):

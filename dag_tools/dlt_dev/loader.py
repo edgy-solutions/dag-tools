@@ -87,11 +87,36 @@ def build_runnables_from_defs(
             f"{', '.join(sorted(pipelines)) or '<none>'}"
         )
 
-    source_config, dest_config, pipelines = _resolve_references(path, attributes, pipelines, defs_root)
+    source_config, dest_config, pipelines, upstream_keys = _resolve_references(
+        path, attributes, pipelines, defs_root
+    )
 
     attrs = dict(pipelines[pipeline])
-    declared_sources = list(attrs.pop("sources", []) or [])
-    sources = list(tables) if tables else declared_sources
+    from dag_tools.components.dlt_pipeline.source_keys import narrow_keys, pipeline_sources
+
+    # The component's own function: names, or AssetKeys when source_keys is set.
+    keyed = attrs.get("source_keys") is not None
+    try:
+        read_from, declared_sources = pipeline_sources(
+            pipeline, attrs, attributes.get("source_config")
+        )
+        from_upstream = upstream_keys.get(pipeline)
+        if from_upstream:
+            # Asset keys from the upstream's built assets, as the component passes them.
+            read_from = list(from_upstream)
+            keyed = True
+            declared_sources = [str(k.path[-1]).lower() for k in from_upstream]
+        if keyed and tables:
+            read_from = narrow_keys(pipeline, read_from, declared_sources, list(tables))
+            sources = [str(k.path[-1]).lower() for k in read_from]
+        else:
+            sources = list(tables) if tables else declared_sources
+            if not keyed:
+                read_from = sources
+    except ValueError as error:
+        raise DefsError(f"{path}: {error}") from error
+    attrs.pop("sources", None)
+    attrs.pop("source_keys", None)
     if not sources:
         raise DefsError(f"pipeline {pipeline!r} declares no sources")
 
@@ -141,7 +166,7 @@ def build_runnables_from_defs(
     destination_override = _destination(destination)
 
     return build_dlt_runnables(
-        sources,
+        read_from,
         source_config,
         dest_config,
         DltAssetGroupConfig(**kwargs),
@@ -171,22 +196,22 @@ def _resolve_references(
     pipelines: Dict[str, Any],
     root: Optional[str],
     context: Optional[DevContext] = None,
-) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    """``(source_config, dest_config, pipelines)`` with every reference to another file read."""
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, List[Any]]]:
+    """``(source_config, dest_config, pipelines, upstream_keys)`` with every reference read."""
     source_config = attributes.get("source_config") or {}
     dest_config = attributes.get("dest_config") or {}
     if not _has_reference(attributes):
-        return source_config, dest_config, pipelines
+        return source_config, dest_config, pipelines, {}
     from dag_tools.components.dlt_pipeline.upstream import resolve_references
 
     context = context or DevContext(find_defs_root(path, root))
     try:
-        source_config, dest_config, pipelines, _keys = resolve_references(
+        source_config, dest_config, pipelines, keys = resolve_references(
             source_config, dest_config, pipelines, context
         )
     except ValueError as error:
         raise DefsError(f"{path}: {error}") from error
-    return source_config, dest_config, pipelines
+    return source_config, dest_config, pipelines, keys
 
 
 def all_env_vars(path: str, defs_root: Optional[str] = None) -> List[str]:
@@ -200,11 +225,29 @@ def all_env_vars(path: str, defs_root: Optional[str] = None) -> List[str]:
     if not _has_reference(attributes):
         return names
     context = DevContext(find_defs_root(path, defs_root))
-    source_config, dest_config, _p = _resolve_references(
+    # Listing variables must work with none set, so an upstream stage is read, not built:
+    # its file's templates and its destination's references are what this file needs.
+    from dag_tools.components.dlt_pipeline.upstream import is_upstream
+
+    source = dict(attributes.get("source_config") or {})
+    extra: List[Any] = []
+    ref = source.pop("upstream", None)
+    if is_upstream(ref):
+        from dag_tools.components.dlt_pipeline.connections import resolve_destination_io_manager
+
+        try:
+            other = context.load_component(ref["component"])
+            extra.append(resolve_destination_io_manager(other.dest_config, {}, context)[0])
+        except (ValueError, AttributeError) as error:
+            raise DefsError(f"{path}: {error}") from error
+    elif ref is not None:
+        source["upstream"] = ref
+    attributes = {**attributes, "source_config": source}
+    source_config, dest_config, _p, _k = _resolve_references(
         path, attributes, attributes.get("pipelines") or {}, None, context
     )
     found = list(names)
-    for name in [*context.template_env, *env_ref_names([source_config, dest_config])]:
+    for name in [*context.template_env, *env_ref_names([source_config, dest_config, *extra])]:
         if name not in found:
             found.append(name)
     return found
