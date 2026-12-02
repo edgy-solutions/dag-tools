@@ -14,6 +14,11 @@ it back are named.
 
 ### Added
 
+- **`ConnectionsComponent`: a server login declared once, resources built from it in YAML.** `connections` holds
+  named settings; `resources` builds IO managers (`sql`, `arrow`, `delta`, or any dotted-path resource class)
+  from them, and `{env: NAME}` is read when a run uses the resource, not at load. New export
+  `dag_tools.ConnectionsComponent`; it reads its settings with `as_written` from `dag_tools/utils/settings.py`,
+  shared with the Databricks and dbt components. No existing signature, export or default changes.
 - **`CustomDbtProjectComponent.profile_env`: the variables `profiles.yml` reads with `env_var()`.** A
   mapping of name to value, where `{env: NAME}` takes the value from another variable. They are set
   before dbt parses the project and before it runs, so a connection can be given in the component's

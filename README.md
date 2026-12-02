@@ -990,6 +990,42 @@ attributes:
 
 A hand-written `Definitions` can call `build_databricks_defs(attributes)` from `dag_tools.components.databricks_task` with the same attributes as a mapping.
 
+### 22. Connections (`ConnectionsComponent`)
+
+`ConnectionsComponent` declares each server login once and builds Dagster resources (IO managers first) from it, instead of a Python `__init__` that copies the same host and login into several config blocks.
+
+```yaml
+type: dag_tools.ConnectionsComponent
+attributes:
+  connections:              # name -> settings
+    pg:
+      protocol: postgresql
+      host: {env: PG_HOST}  # read when a run uses the resource, not when the code location loads
+      port: 5432
+      database: warehouse
+      username: {env: PG_USER}
+      password: {env: PG_PASSWORD}
+    store:
+      protocol: s3
+      endpoint_url: {env: S3_ENDPOINT}
+      access_key_id: {env: S3_KEY}
+      secret_access_key: {env: S3_SECRET}
+      allow_http: true
+  resources:                # resource key -> entry
+    staging_io_manager: {class: sql, connection: pg, schema: staging}
+    staging_append_io_manager: {class: sql, connection: pg, schema: staging, write_style: append}
+    lake_io_manager: {class: delta, connection: store, uri_base: s3://lake/delta}
+    arrow_io_manager: {class: arrow, connection: store, uri_base: s3://lake/arrow}
+    other_io_manager:
+      class: some.module.SomeIOManager          # dotted path
+      connection: {component: connections, name: pg}   # another file, by its path under defs (Dagster 1.11+)
+      schema: x
+```
+
+- **Classes:** `sql`, `arrow`, `delta`, or a dotted path to any Dagster resource class. An entry's own keys go on top of the connection's.
+- **Shapes:** the class's fields decide how settings are laid out (a `config` block, an `fs` variant with `common`, or flat). `host`/`account`, `username`/`user` and the like are matched either way; an unknown key is refused by name.
+- **Secrets:** write `{env: NAME}`, not `{{ env('NAME') }}`; the template is read at load.
+
 ## Setup & Development
 
 This project targets **Dagster 1.12+ (core)** / **0.28+ (libraries)**. We use `uv` for all dependency management.
