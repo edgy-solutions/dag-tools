@@ -14,6 +14,14 @@ it back are named.
 
 ### Added
 
+- **A dlt stage reads what an upstream dlt stage wrote.** New optional key `source_config.upstream`
+  (`{component: <path under defs>, pipeline: <pipeline key>}`, Dagster 1.11+) on `DltPipelineComponent`: the
+  upstream's destination gives the login and `schema`, and each downstream `sources` entry (a table the upstream
+  wrote) becomes the asset key it depends on, passed to `create_dlt_assets` as asset keys. dlt still reads the
+  database. New helpers `written_table_name` and `destination_asset_key` in `dlt_assets_factory`, factored out
+  of `CustomDagsterDltTranslator.get_asset_spec`, which calls them; its behaviour is unchanged. `dagtools dlt`
+  refuses the key by name. No existing signature, export or default changes.
+
 - **dlt reads its source login and its destination from `ConnectionsComponent`.** New optional keys
   `source_config.connection` and `dest_config.io_manager` (each `{component: <path under defs>, name: <name>}`,
   Dagster 1.11+) on `DltPipelineComponent`: dlt writes where the named SQL IO manager reads, and that IO manager's

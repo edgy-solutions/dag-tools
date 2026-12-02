@@ -144,6 +144,21 @@ attributes:
 
 The IO manager's `schema` becomes each pipeline's `dest_schema` and its key the `io_manager_key`; `get_source_fn: dlt` is required. A pipeline that writes a different value, or connection keys next to `io_manager`, is refused. Write `port` as a number: the IO manager's `port` is an int, which `{env:}` cannot fill yet.
 
+A second stage that reads what the first wrote names it, instead of copying its server, login and schema and hand-writing each table's asset key:
+
+```yaml
+# curate/defs.yaml
+type: dag_tools.DltPipelineComponent
+attributes:
+  source_config:
+    upstream: {component: ingest, pipeline: orders_p}
+  dest_config: {io_manager: {component: connections, name: curated_io_manager}}
+  pipelines:
+    curated_p: {sources: [orders]}
+```
+
+The upstream must write through `dest_config.io_manager`; its destination becomes this stage's source (login keys and `schema`), and each `sources` entry names a table the upstream pipeline wrote, whose asset becomes that table's dependency. dlt still reads the database itself, not the IO manager; writing `drivername`, `host`, `port`, `database`, `username`, `password`, `schema`, `connection`, `type`, `credentials` or a `source` entry for a derived table next to `upstream` is refused.
+
 ### 2. DBT Project Component
 Expose fully compiled DBT projects directly to Dagster with automatic Datahub integration native to the project component:
 
