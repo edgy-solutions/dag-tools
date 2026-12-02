@@ -265,6 +265,7 @@ def build_dlt_source(
     write-disposition normalisation. The Dagster translator and decorator
     stay in ``instantiate_assets``, which now calls this.
     """
+    lister_cursors: Dict[str, Any] = {}
     if base["creds"].drivername == "filesystem":
         if query_callback is not None:
             # The filesystem branch reads parquet files and never builds a
@@ -273,23 +274,28 @@ def build_dlt_source(
                 "row_filters cannot apply to a filesystem source: it builds "
                 "no SQL query to filter. Remove them."
             )
+        # A `modification_date` cursor belongs to the file lister, not the parquet rows,
+        # which have no such column. YAML (`table_config` cursors, `hints:`) gives it as a
+        # dict and Python as a `dlt.sources.incremental`; read both. Decided here without
+        # editing `config.hints`: every unit of this config, and every later build of it,
+        # reads the same hints, so each must still find its cursor.
+        for table in base["tables"]:
+            inc_hint = (config.hints.get(table) or {}).get("incremental")
+            from_yaml = isinstance(inc_hint, Mapping)
+            cursor = inc_hint.get("cursor_path") if from_yaml else getattr(inc_hint, "cursor_path", None)
+            if cursor == "modification_date":
+                lister_cursors[table] = (
+                    dlt.sources.incremental(**inc_hint) if from_yaml else inc_hint.copy()
+                )
+
         @dlt.source
         def filesystem_source():
-            local_hints = config.hints.copy()
             for table in base["tables"]:
                 bucket_path = f"{base['source_config']['destination']['bucket_url']}/{database.replace('.','_')}/{schema}/{table}"
-                
+
                 fs_kwargs = {}
-                if table in local_hints and "incremental" in local_hints[table]:
-                    inc_hint = local_hints[table]["incremental"]
-                    # YAML (`table_config` cursors, `hints:`) gives the cursor as a dict and
-                    # Python as a `dlt.sources.incremental`; read both, or a YAML
-                    # `modification_date` cursor would stay a row cursor on the parquet rows.
-                    from_yaml = isinstance(inc_hint, Mapping)
-                    cursor = inc_hint.get("cursor_path") if from_yaml else getattr(inc_hint, "cursor_path", None)
-                    if cursor == "modification_date":
-                        fs_kwargs["incremental"] = dlt.sources.incremental(**inc_hint) if from_yaml else inc_hint
-                        del local_hints[table]["incremental"]
+                if table in lister_cursors:
+                    fs_kwargs["incremental"] = lister_cursors[table]
 
                 res = (
                     filesystem(
@@ -334,6 +340,9 @@ def build_dlt_source(
             source.resources[table].add_map(make_add_timestamp())
 
     for table, hint in config.hints.items():
+        if table in lister_cursors:
+            # The file lister holds this cursor; the rows take the rest of the hint.
+            hint = {k: v for k, v in hint.items() if k != "incremental"}
         if table in source.resources:
             source.resources[table].apply_hints(**hint)
 

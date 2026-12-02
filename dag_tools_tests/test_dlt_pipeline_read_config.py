@@ -459,6 +459,120 @@ def test_a_modification_date_cursor_reaches_the_filesystem_lister(as_yaml, monke
     assert getattr(source.resources["t"].incremental, "cursor_path", None) is None
 
 
+
+def _parquet(path: Path, ids: list, mtime: int) -> None:
+    """One parquet file of `id` rows (no `modification_date` column), dated `mtime`."""
+    import os
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({"id": ids}), path)
+    os.utime(path, (mtime, mtime))
+
+
+def _load_files(tmp_path, monkeypatch, hints, name):
+    """Build the filesystem source over `tmp_path/bucket` and load it into duckdb.
+
+    The real lister and reader run; only the credentials are dropped, since a local
+    bucket takes none. Returns the loaded ids.
+    """
+    from dag_tools.asset_wrappers import dlt_assets_parsing as parsing
+    from dag_tools.asset_wrappers.dlt_assets_parsing import build_dlt_source
+    from dlt.sources.filesystem import filesystem as real
+
+    monkeypatch.setattr(parsing, "filesystem", lambda credentials, **kw: real(**kw))
+
+    class _Creds:
+        drivername = "filesystem"
+
+    source = build_dlt_source(
+        {"creds": _Creds(), "tables": ["t"],
+         "source_config": {"destination": {"bucket_url": (tmp_path / "bucket").as_uri()}}},
+        "db", "sch", None, DltAssetGroupConfig(name="x", hints=hints), "duckdb",
+    )
+    wh = tmp_path / "w.duckdb"
+    pipeline = dlt.pipeline(
+        pipeline_name=name, pipelines_dir=str(tmp_path / "state"),
+        destination=dlt.destinations.duckdb(str(wh)), dataset_name="raw",
+    )
+    pipeline.run(source)
+    con = duckdb.connect(str(wh), read_only=True)
+    try:
+        return sorted(r[0] for r in con.execute("SELECT id FROM raw.t").fetchall())
+    finally:
+        con.close()
+
+
+def test_a_yaml_modification_date_cursor_skips_files_already_loaded(tmp_path, monkeypatch):
+    """The second run lists only the file written since the first."""
+    hints = build_table_hints({"t": TableSpec(primary_key=["id"], cursor="modification_date")}, {})
+    folder = tmp_path / "bucket" / "db" / "sch" / "t"
+    _parquet(folder / "a.parquet", [1, 2], 1_600_000_000)
+    assert _load_files(tmp_path, monkeypatch, hints, "files_delta") == [1, 2]
+
+    _parquet(folder / "b.parquet", [3], 1_700_000_000)
+    # Had the cursor not reached the lister, a.parquet would be read again: 1, 1, 2, 2, 3.
+    assert _load_files(tmp_path, monkeypatch, hints, "files_delta") == [1, 2, 3]
+
+
+def test_a_yaml_modification_date_cursor_loads_rows_without_that_column(tmp_path, monkeypatch):
+    """Parquet rows carry no `modification_date`; the cursor must not be asked of them.
+
+    As a row cursor it fails the extract on the first row.
+    """
+    from dlt.pipeline.exceptions import PipelineStepFailed
+    from dlt.sources.filesystem import filesystem, read_parquet
+
+    hints = build_table_hints({"t": TableSpec(primary_key=["id"], cursor="modification_date")}, {})
+    folder = tmp_path / "bucket" / "db" / "sch" / "t"
+    _parquet(folder / "a.parquet", [1, 2], 1_600_000_000)
+
+    as_row_cursor = (filesystem(bucket_url=folder.as_uri(), file_glob="*.parquet") | read_parquet()).with_name("t")
+    as_row_cursor.apply_hints(**hints["t"])
+    with pytest.raises(PipelineStepFailed, match="modification_date"):
+        dlt.pipeline(
+            pipeline_name="row_cursor", pipelines_dir=str(tmp_path / "rstate"),
+            destination=dlt.destinations.duckdb(str(tmp_path / "r.duckdb")), dataset_name="raw",
+        ).run(as_row_cursor)
+
+    assert _load_files(tmp_path, monkeypatch, hints, "no_column") == [1, 2]
+
+
+@pytest.mark.parametrize("as_yaml", [True, False], ids=["yaml-dict", "python-incremental"])
+def test_every_unit_of_one_config_keeps_its_lister_cursor(as_yaml, monkeypatch):
+    """Units of one config share its hints; building one must not take the cursor from the next.
+
+    Two schemas holding a table of one name are two units; a second build of the same
+    config (a dev run after the definitions load) reads the same hints too.
+    """
+    from dag_tools.asset_wrappers import dlt_assets_parsing as parsing
+    from dag_tools.asset_wrappers.dlt_assets_parsing import build_dlt_source
+
+    listed = []
+
+    def lister(**kwargs):
+        listed.append(kwargs)
+        return dlt.resource([], name="files")
+
+    monkeypatch.setattr(parsing, "filesystem", lister)
+
+    class _Creds:
+        drivername = "filesystem"
+
+    hints = (build_table_hints({"t": TableSpec(primary_key=["id"], cursor="modification_date")}, {})
+             if as_yaml else
+             {"t": {"primary_key": ["id"], "incremental": dlt.sources.incremental("modification_date")}})
+    config = DltAssetGroupConfig(name="x", hints=hints)
+    base = {"creds": _Creds(), "tables": ["t"], "source_config": {"destination": {"bucket_url": "file:///b"}}}
+    sources = [build_dlt_source(base, "db", schema, None, config, "duckdb") for schema in ("s1", "s2", "s1")]
+
+    assert [getattr(k.get("incremental"), "cursor_path", None) for k in listed] == ["modification_date"] * 3
+    assert len({id(k["incremental"]) for k in listed}) == 3
+    assert all(getattr(s.resources["t"].incremental, "cursor_path", None) is None for s in sources)
+    assert "incremental" in config.hints["t"]
+
 def test_the_dev_loader_applies_row_filters_like_the_deployed_asset(tmp_path):
     """The dev loop and the deployed asset run the same function (AGENTS 4p)."""
     from dag_tools.dlt_dev.loader import build_runnables_from_defs
