@@ -2,7 +2,7 @@
 
 The defs folder is built on disk and read through ``DevContext``. What the dev loader hands
 the factory is compared with what ``DltPipelineComponent.build_defs`` hands it for the same
-files (Dagster 1.11+, whose context loads them) and with the shared resolution function on
+files (Dagster 1.12.3+, whose context loads them) and with the shared resolution function on
 any version.
 """
 from __future__ import annotations
@@ -132,7 +132,7 @@ def test_the_upstream_decides_the_login_and_the_schema(defs: Path, seen: List[Di
     assert call["source_config"]["drivername"] == "postgresql"
 
 
-@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.11 or newer")
+@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.12.3 or newer")
 @pytest.mark.parametrize("name", ["ingest", "curate"])
 def test_it_matches_what_the_component_hands_the_factory(
     defs: Path, name: str, monkeypatch: pytest.MonkeyPatch, seen: List[Dict[str, Any]]
@@ -144,14 +144,15 @@ def test_it_matches_what_the_component_hands_the_factory(
     (dev,) = seen
 
     built: List[Dict[str, Any]] = []
-    monkeypatch.setattr(module, "create_dlt_assets", lambda **kw: built.append(kw) or [])
+    factory = module.create_dlt_assets  # the upstream is built for real: its keys are read
+    monkeypatch.setattr(module, "create_dlt_assets", lambda **kw: built.append(kw) or factory(**kw))
     monkeypatch.setenv("DAGSTER_IS_DEV_CLI", "1")
     with create_defs_folder_sandbox() as sandbox:
         for folder, doc, cls in FILES:
             sandbox.scaffold_component(cls, defs_path=folder, defs_yaml_contents=doc)
         with sandbox.load_component_and_build_defs(defs_path=sandbox.defs_folder_path / name):
             pass
-    (real,) = built
+    real = built[-1]  # the stage itself; a curate file builds its upstream first
     assert real["source_config"] == dev["source_config"]
     assert real["dest_config"] == dev["dest_config"]
     assert real["config"].dest_schema == dev["config"].dest_schema

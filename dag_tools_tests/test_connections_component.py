@@ -228,7 +228,7 @@ CROSS_FILE = {
 }
 
 
-@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.11 or newer")
+@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.12.3 or newer")
 def test_a_connection_in_another_file() -> None:
     from dagster.components.testing import create_defs_folder_sandbox
 
@@ -298,7 +298,7 @@ def test_another_file_is_refused_by_name_where_dagster_cannot_load_it() -> None:
     component = ConnectionsComponent.resolve_from_yaml(
         "resources:\n  io: {class: sql, connection: {component: connections, name: pg}}\n"
     )
-    with pytest.raises(ValueError, match=rf"resources\.io: .*Dagster 1\.11 or newer; Dagster {dg.__version__} is installed"):
+    with pytest.raises(ValueError, match=rf"resources\.io: .*Dagster 1.12.3 or newer; Dagster {dg.__version__} is installed"):
         component.build_defs(_NoLoadComponent())  # type: ignore[arg-type]
 
 

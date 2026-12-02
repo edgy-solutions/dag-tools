@@ -48,7 +48,7 @@ These are the changes an upgrading deployment can meet:
   No existing signature, export or default changes.
 
 - **DataHub's server and token can come from a connections file.** New optional key `datahub_config.connection`
-  (`{component: <path under defs>, name: <name>}`, Dagster 1.11+) on `CustomDbtProjectComponent` and
+  (`{component: <path under defs>, name: <name>}`, Dagster 1.12.3+) on `CustomDbtProjectComponent` and
   `DatahubLineageComponent`. Only `server` and `token` are read; `protocol` is ignored, another key or one also
   written in `datahub_config` is refused by name. The dbt publish step now fails naming an unset `server` variable,
   only when the server comes from a connection; a written server behaves as before. `DatahubLineageComponent` reads
@@ -57,10 +57,10 @@ These are the changes an upgrading deployment can meet:
 
 - **`dagtools dbt`, and `dagtools dlt` resolving references.** New `dagtools dbt env|run --defs <defs.yaml> [--defs-root] [--env-file]`: `run -- <dbt args>` builds the variables a `CustomDbtProjectComponent`'s YAML derives (`profile_env`, `connection` / `io_manager` + `profile_env_prefix`) and runs the native dbt CLI with them, for the child only. `dagtools dlt run|env` no longer refuse `source_config.connection`, `dest_config.io_manager` and `source_config.upstream`: they are read from the named components' defs.yaml by the same functions the component runs (new `dag_tools.dev_defs` with `DevContext`, `render`, `defs_root`, `load_env_file`; new `resolve_references` in `dlt_pipeline/upstream.py`, which `DltPipelineComponent.build_defs` now calls; Dagster 1.10 resolves them locally too), and both commands take `--defs-root` and `--env-file` (a `.env`, never overriding a set variable). `dagtools dlt env` lists the variables of the referenced components too. Env templates in a defs file accept `{{ env('NAME') }}` and `{{ env["NAME"] }}` as well as `{{ env.NAME }}`. One signature changed: `build_runnables_from_defs` gains the keyword `defs_root: Optional[str] = None`, appended last. New export `dag_tools.dlt_dev.all_env_vars`. No existing export or default changes.
 
-- **`CustomDbtProjectComponent` fills `profile_env` from a connections file.** New optional keys `connection` and `io_manager` (`{component: <path under defs>, name: <name>}`, Dagster 1.11+) and `profile_env_prefix`: each setting of the named connection, or the merged settings of the named SQL IO manager, becomes `<prefix>_<KEY>`, `{env: NAME}` kept; `io_manager` also sets `io_manager_key`. The component's `load` is overridden to read them, since `prepare-and-package` never builds definitions; new private module `dbt_project/connection.py` (the dlt helpers are untouched). No existing signature, export or default changes.
+- **`CustomDbtProjectComponent` fills `profile_env` from a connections file.** New optional keys `connection` and `io_manager` (`{component: <path under defs>, name: <name>}`, Dagster 1.12.3+) and `profile_env_prefix`: each setting of the named connection, or the merged settings of the named SQL IO manager, becomes `<prefix>_<KEY>`, `{env: NAME}` kept; `io_manager` also sets `io_manager_key`. The component's `load` is overridden to read them, since `prepare-and-package` never builds definitions; new private module `dbt_project/connection.py` (the dlt helpers are untouched). No existing signature, export or default changes.
 
 - **A dlt stage reads what an upstream dlt stage wrote.** New optional key `source_config.upstream`
-  (`{component: <path under defs>, pipeline: <pipeline key>}`, Dagster 1.11+) on `DltPipelineComponent`: the
+  (`{component: <path under defs>, pipeline: <pipeline key>}`, Dagster 1.12.3+) on `DltPipelineComponent`: the
   upstream's destination gives the login and `schema`, and each downstream `sources` entry (a table the upstream
   wrote) becomes the asset key it depends on, passed to `create_dlt_assets` as asset keys. dlt still reads the
   database. New helpers `written_table_name` and `destination_asset_key` in `dlt_assets_factory`, factored out
@@ -69,7 +69,7 @@ These are the changes an upgrading deployment can meet:
 
 - **dlt reads its source login and its destination from `ConnectionsComponent`.** New optional keys
   `source_config.connection` and `dest_config.io_manager` (each `{component: <path under defs>, name: <name>}`,
-  Dagster 1.11+) on `DltPipelineComponent`: dlt writes where the named SQL IO manager reads, and that IO manager's
+  Dagster 1.12.3+) on `DltPipelineComponent`: dlt writes where the named SQL IO manager reads, and that IO manager's
   `schema` and key become each pipeline's `dest_schema` and `io_manager_key`. New SQL IO manager resolver name
   `dlt` (`get_source_fn: dlt`, `schema.table` from the last two key segments), still replaceable with
   `set_source_fn_for_asset_class("dlt", ...)`. New `ConnectionsComponent` methods `connection_config` and
@@ -92,6 +92,14 @@ These are the changes an upgrading deployment can meet:
   It replaces `program_b_versions` (#181), which was never released. New module-level asset and
   constants in `mesh_demo_assets`; no existing signature, export or default changes. A deployment
   with demo mode on gains one asset; with it off, nothing changes.
+
+- **`source_keys` on a `DltPipelineComponent` pipeline: read tables an earlier stage wrote, by asset key, from YAML.** `source_keys: ["dlt/staging/stage_one/orders", ...]` takes keys in Dagster's own string form (`AssetKey.from_user_string`), each with at least database/schema/table; the asset depends on each key per table, exactly as `create_dlt_assets(sources=[AssetKey(...)])` does from Python. Use it for a stage built in Python or outside the project; `source_config.upstream` covers a stage in the same defs folder. Refused naming the pipeline: a non-string entry, a key with fewer than 3 segments (`process_sources` still prints and skips it for Python callers), `source_keys` beside `sources` or `source_config.upstream`, and two keys with one table name. `table_config` and `row_filters` match the keys' last segments, lower-cased. `dagtools dlt` runs the same function (`dlt_pipeline/source_keys.py`); `--tables` keeps the keys it names and refuses a name matching none. New YAML key; no signature, export or default changes.
+
+### Changed
+
+- **`source_config.upstream` takes its keys from the upstream's built assets and accepts a written-out or filesystem destination.** `resolve_upstream` builds the upstream with `context.build_defs` (Dagster 1.12.3+; older load contexts have neither `build_defs` nor `load_component`, so it is refused by name) and reads the asset keys of the specs stamped with the pipeline, so `base_distinction` segments and renamed tables are in the key; `dagtools dlt` passes the same keys (`DevContext` gains `build_defs` and a `path`). The login is the upstream's destination, written out or through `io_manager`; a filesystem destination gives its credential fields and `destination.bucket_url`. Dropped refusals: the upstream must use `io_manager`, must name a `database`, must read a SQL database. Kept: snowflake and clickhouse destinations (reasons in the message); a circle of stages is refused naming the chain. New asset metadata `dag_tools/dlt_pipeline` on every dlt asset `DltPipelineComponent` builds. No signature or export changed (`DevContext` gains a method, a keyword `path` and `_share`); `source_config.upstream` now builds the upstream, so loading a downstream file builds the upstream's source. No default changed.
+
+- **`DltPipelineComponent` `source_config`, `dest_config` and `staging_config` keep quoted strings as written.** Dagster reads every non-template string in component YAML as a Python literal, so `"5432"` became 5432 and `"1.10"` became 1.1; a bucket, key prefix, password or version made of digits could not be written. The three fields are now `Settings` (`dag_tools.utils.settings`, as `ConnectionsComponent` uses); `staging_config` is `Optional[Settings] = None`. Templates (`"{{ env('PORT') }}"`) still render, and `connection`, `io_manager`, `upstream` and `{env: NAME}` pass through unchanged. A signature changed (the field types of `DltPipelineComponent`); no export and no default changed. Behaviour change: a quoted literal such as `port: "5432"` was an int and is now a str. No YAML in this repo writes one, and a str port still builds the connection (`config_to_credentials` sets it and dlt reads it back as 5432), so nothing is coerced there.
 
 ## 0.21.0 — 2026-12-01
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 import types
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import dagster as dg
 import pytest
@@ -14,6 +14,7 @@ pytest.importorskip("yaml")
 
 from dag_tools.components.connections import ConnectionsComponent  # noqa: E402
 from dag_tools.components.dlt_pipeline import DltPipelineComponent  # noqa: E402
+from dag_tools.components.dlt_pipeline.upstream import PIPELINE_METADATA  # noqa: E402
 from dag_tools_tests.test_dlt_connections import (  # noqa: E402,F401
     CONNECTIONS, HAS_LOAD_COMPONENT, captured,
 )
@@ -27,21 +28,59 @@ CURATED = (
     + "  curated_io_manager: {class: sql, connection: pg, schema: curated, get_source_fn: dlt}\n"
     + "  clickhouse_io_manager: {class: sql, connection: ch, schema: landing, get_source_fn: dlt}\n"
 )
+HAS_BUILD_DEFS = hasattr(dg.ComponentLoadContext, "build_defs")
 UP = {"component": "ingest", "pipeline": "orders_p"}
 SOURCE_PG = {"connection": {"component": "connections", "name": "pg"}, "schema": "src"}
 
 
-class _Context:
-    """Loads components by path, or cannot load at all."""
+def _fake_defs(
+    schema: str = "landing", tables: Sequence[str] = ("orders",), pipeline: str = "orders_p",
+    database: str = "warehouse", prefix: Sequence[str] = ("dlt",),
+) -> dg.Definitions:
+    """Definitions as the upstream component builds them, without building it."""
+    specs = [
+        dg.AssetSpec(
+            key=dg.AssetKey([*prefix, database, schema, table]),
+            metadata={PIPELINE_METADATA: pipeline},
+        )
+        for table in tables
+    ]
 
-    def __init__(self, path: Path, loaded: Dict[str, Any], can_load: bool = True) -> None:
+    @dg.multi_asset(specs=specs, name=f"{pipeline}_{schema}")
+    def built() -> None:
+        return None
+
+    return dg.Definitions(assets=[built])
+
+
+class _Context:
+    """Loads and builds components by path, or cannot do either.
+
+    ``built`` holds definitions already built; any other path is built for real with a
+    context of the same kind, as Dagster's ``build_defs`` does.
+    """
+
+    def __init__(
+        self, path: Path, loaded: Dict[str, Any], can_load: bool = True, can_build: bool = True,
+        built: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.path = path
         self._loaded = loaded
+        self._built: Dict[str, Any] = {} if built is None else built
         if can_load:
             self.load_component = self._load
+        if can_load and can_build:
+            self.build_defs = self._build
 
     def _load(self, path: str) -> Any:
         return self._loaded[path]
+
+    def _build(self, path: str) -> Any:
+        if path not in self._built:
+            self._built[path] = self._loaded[path].build_defs(
+                _Context(self.path, self._loaded, built=self._built)
+            )
+        return self._built[path]
 
 
 def _ingest(io: str = "landing_io_manager") -> DltPipelineComponent:
@@ -72,7 +111,10 @@ def _world(ingest: Any = None) -> Dict[str, Any]:
 
 
 def _build(component: DltPipelineComponent, tmp_path: Path, world: Optional[Dict[str, Any]] = None,
-           **kwargs: Any) -> Any:
+           real: bool = False, **kwargs: Any) -> Any:
+    """Build ``component``; its upstream is a stand-in unless ``real`` (or ``built``) says otherwise."""
+    if not real and "built" not in kwargs:
+        kwargs["built"] = {"ingest": _fake_defs()}
     return component.build_defs(_Context(tmp_path, world or _world(), **kwargs))  # type: ignore[arg-type]
 
 
@@ -147,12 +189,13 @@ def test_the_key_is_the_one_the_upstreams_own_asset_carries(
 
     ingest = _sqlite_ingest(tmp_path, tables, kwargs)
     world = _world(ingest)
-    own = {k.path[-1]: k for k in _keys(_build(ingest, tmp_path, world))}
+    upstream = _build(ingest, tmp_path, world, real=True)
+    own = {k.path[-1]: k for k in _keys(upstream)}
     assert read in own  # the upstream really wrote this name
 
     seen: List[Any] = []
     monkeypatch.setattr(module, "create_dlt_assets", lambda **kw: seen.append(kw["sources"]) or [])
-    _build(_curate(tables=[read]), tmp_path, world)
+    _build(_curate(tables=[read]), tmp_path, world, built={"ingest": upstream})
     assert seen == [[own[read]]]
 
 
@@ -177,14 +220,71 @@ def test_an_unknown_pipeline_is_refused_by_name(tmp_path: Path) -> None:
     _refused(_curate(upstream={**UP, "pipeline": "nope"}), tmp_path, r"no pipeline 'nope'.*\['orders_p'\]")
 
 
-def test_an_upstream_without_an_io_manager_is_refused(tmp_path: Path) -> None:
-    plain = DltPipelineComponent(
-        source_config={"drivername": "sqlite"}, dest_config={"drivername": "postgresql"},
-        pipelines={"orders_p": {"sources": ["orders"]}},
+def _written_out(tmp_path: Path) -> DltPipelineComponent:
+    """The sqlite-reading upstream with its destination written out, not read from an IO manager."""
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY)")
+    return DltPipelineComponent(
+        source_config={"drivername": "sqlite", "credentials": f"sqlite:///{db.as_posix()}",
+                       "database": "main", "schema": "main"},
+        dest_config={
+            "drivername": "postgresql", "host": {"env": "T_PG_HOST"}, "port": 5432,
+            "database": "warehouse", "username": {"env": "T_PG_USER"},
+            "password": {"env": "T_PG_PASSWORD"},
+        },
+        pipelines={"orders_p": {"sources": ["orders"], "dest_schema": "landing"}},
     )
-    _refused(_curate(), tmp_path,
-             "writes through dest_config.io_manager so its destination can be read from one place",
-             _world(plain))
+
+
+def _downstream_sees(
+    ingest: DltPipelineComponent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    """What the downstream hands the factory when the upstream is built for real."""
+    import dag_tools.components.dlt_pipeline.component as module
+
+    world = _world(ingest)
+    upstream = _build(ingest, tmp_path, world, real=True)
+    seen: List[Dict[str, Any]] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "create_dlt_assets", lambda **kw: seen.append(kw) or [])
+        _build(_curate(), tmp_path, world, built={"ingest": upstream})
+    return {"keys": _keys(upstream), "call": seen[-1]}
+
+
+def test_a_written_out_destination_gives_the_keys_and_login_the_io_manager_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg_env: None
+) -> None:
+    via_io = _downstream_sees(_sqlite_ingest(tmp_path, ["orders"], None), tmp_path, monkeypatch)
+    written = _downstream_sees(_written_out(tmp_path), tmp_path, monkeypatch)
+    assert written["keys"] == via_io["keys"]
+    assert written["call"]["sources"] == via_io["call"]["sources"] == via_io["keys"]
+    assert written["call"]["source_config"] == via_io["call"]["source_config"]
+    assert written["call"]["source_config"]["schema"] == "landing"
+
+
+def test_an_upstream_that_reads_something_else_is_read_by_the_assets_it_built(tmp_path: Path) -> None:
+    # Refusal (b), "a source kind other than a SQL database", is gone: every source kind's
+    # assets are keyed by the same translator, so the built keys are read whatever the kind.
+    other = DltPipelineComponent(
+        source_config={"type": "sql_database", "drivername": "sqlite"},
+        dest_config={"drivername": "postgresql", "host": "h", "database": "warehouse"},
+        pipelines={"orders_p": {"sources": ["orders"], "dest_schema": "landing"}},
+    )
+    _build(_curate(), tmp_path, _world(other))
+
+
+def test_an_upstream_that_built_no_asset_for_the_pipeline_is_refused(tmp_path: Path) -> None:
+    _refused(_curate(), tmp_path, "built no assets carrying 'dag_tools/dlt_pipeline'",
+             built={"ingest": _fake_defs(pipeline="another_p")})
+
+
+def test_two_tables_with_one_last_segment_are_refused_naming_both(tmp_path: Path) -> None:
+    both = dg.Definitions(assets=[
+        _fake_defs(schema="a").assets[0], _fake_defs(schema="b").assets[0],  # type: ignore[index]
+    ])
+    _refused(_curate(), tmp_path, r"built 'dlt/warehouse/a/orders' and 'dlt/warehouse/b/orders'.*table 'orders'",
+             built={"ingest": both})
 
 
 @pytest.mark.parametrize("key", [
@@ -209,12 +309,40 @@ def test_a_written_source_entry_for_a_derived_table_is_refused(tmp_path: Path) -
              "names table 'orders'.*upstream decides")
 
 
-def test_a_destination_that_names_tables_another_way_is_refused(tmp_path: Path) -> None:
-    _refused(_curate(), tmp_path, "'clickhouse'", _world(_ingest(io="clickhouse_io_manager")))
+def test_a_clickhouse_destination_is_refused_with_its_reason(tmp_path: Path) -> None:
+    _refused(_curate(), tmp_path, r"'clickhouse'.*`<schema>___<table>`", _world(_ingest(io="clickhouse_io_manager")))
+
+
+def test_a_snowflake_destination_is_refused_with_its_reason(tmp_path: Path) -> None:
+    flake = DltPipelineComponent(
+        source_config={"drivername": "sqlite"},
+        dest_config={"drivername": "snowflake", "database": "w"},
+        pipelines={"orders_p": {"sources": ["orders"]}},
+    )
+    _refused(_curate(), tmp_path, r"'snowflake'.*`<database>__<schema>__<table>`", _world(flake))
 
 
 def test_a_dagster_without_load_component_is_refused_by_name(tmp_path: Path) -> None:
-    _refused(_curate(), tmp_path, r"Dagster 1\.11 or newer; Dagster \S+ is installed", can_load=False)
+    _refused(_curate(), tmp_path, r"Dagster 1.12.3 or newer; Dagster \S+ is installed", can_load=False)
+
+
+def test_a_dagster_with_load_component_but_no_build_defs_is_refused_by_name(tmp_path: Path) -> None:
+    _refused(_curate(), tmp_path,
+             r"needs a Dagster whose load context has `build_defs` \(1\.12\.3 or newer\); Dagster \S+ is installed",
+             can_build=False)
+
+
+def test_a_circle_of_stages_is_refused_naming_both(tmp_path: Path, pg_env: None) -> None:
+    def stage(other: str, name: str) -> DltPipelineComponent:
+        return DltPipelineComponent(
+            source_config={"upstream": {"component": other, "pipeline": f"{other}_p"}},
+            dest_config={"io_manager": {"component": "connections", "name": "curated_io_manager"}},
+            pipelines={f"{name}_p": {"sources": ["orders"]}},
+        )
+
+    world = {**_world(), "a": stage("b", "a"), "b": stage("a", "b")}
+    _refused(stage("b", "a"), tmp_path, r"in a circle: a:a_p -> b:b_p -> a:a_p|in a circle: b:b_p -> a:a_p -> b:b_p",
+             world, real=True)
 
 
 # 4. the dependency reaches the multi_asset before it is built --------------------------------
@@ -222,14 +350,120 @@ def test_a_dagster_without_load_component_is_refused_by_name(tmp_path: Path) -> 
 def test_the_downstream_asset_depends_on_the_upstream_asset(tmp_path: Path, pg_env: None) -> None:
     ingest = _sqlite_ingest(tmp_path, ["orders"], None)
     world = _world(ingest)
-    up = _build(ingest, tmp_path, world)
-    down = _build(_curate(), tmp_path, world)
+    up = _build(ingest, tmp_path, world, real=True)
+    down = _build(_curate(), tmp_path, world, built={"ingest": up})
     (up_key,) = _keys(up)
     (down_key,) = _keys(down)
     graph = dg.Definitions(assets=[*up.assets, *down.assets], resources={**up.resources, "landing_io_manager": dg.mem_io_manager, "curated_io_manager": dg.mem_io_manager}).resolve_asset_graph()
     assert graph.get(down_key).parent_keys == {up_key}
     order = list(graph.toposorted_asset_keys)
     assert order.index(up_key) < order.index(down_key)
+
+
+# 5. the stamp, and a filesystem upstream ----------------------------------------------------
+
+def test_each_asset_carries_the_pipeline_that_built_it(tmp_path: Path, pg_env: None) -> None:
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as con:
+        for table in ("a", "b"):
+            con.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
+    component = DltPipelineComponent(
+        source_config={"drivername": "sqlite", "credentials": f"sqlite:///{db.as_posix()}",
+                       "database": "main", "schema": "main"},
+        dest_config={"drivername": "duckdb", "credentials": str(tmp_path / "w.duckdb"), "database": "w"},
+        pipelines={"first_p": {"sources": ["a"], "name": "first"}, "second_p": {"sources": ["b"], "name": "second"}},
+    )
+    defs = component.build_defs(types.SimpleNamespace(path=tmp_path))  # type: ignore[arg-type]
+    stamped = {
+        spec.key.path[-1]: spec.metadata[PIPELINE_METADATA]
+        for a in defs.assets if isinstance(a, dg.AssetsDefinition) for spec in a.specs
+    }
+    assert stamped == {"a": "first_p", "b": "second_p"}
+
+
+def _filesystem_stages(tmp_path: Path) -> Dict[str, Any]:
+    db = tmp_path / "s.db"
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)")
+        con.executemany("INSERT INTO orders VALUES (?, ?)", [(1, "a"), (2, "b")])
+    bucket = (tmp_path / "bucket").resolve().as_uri()
+    first = DltPipelineComponent(
+        source_config={"drivername": "sqlite", "credentials": f"sqlite:///{db.as_posix()}",
+                       "database": "main", "schema": "main"},
+        dest_config={"drivername": "filesystem", "destination": {"bucket_url": bucket},
+                     "endpoint_url": "http://store.example:9000", "aws_access_key_id": "k",
+                     "aws_secret_access_key": "s"},
+        pipelines={"orders_p": {"sources": ["orders"], "dest_schema": "landing"}},
+    )
+    return {"bucket": bucket, "first": first}
+
+
+def test_a_filesystem_upstream_gives_its_keys_with_the_distinction_and_the_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    parts = _filesystem_stages(tmp_path)
+    seen = _downstream_sees(parts["first"], tmp_path, monkeypatch)
+    (up_key,) = seen["keys"]
+    assert up_key.path[-3:] == ["main", "landing", "orders"] or up_key.path[-2:] == ["landing", "orders"]
+    assert len(up_key.path) > 4  # the distinction segments sit between `dlt` and the database
+    assert seen["call"]["sources"] == [up_key]
+    login = seen["call"]["source_config"]
+    assert login["destination"] == {"bucket_url": parts["bucket"]}
+    assert login["drivername"] == "filesystem"
+    assert set(login) <= {"drivername", "destination", "endpoint_url", "aws_access_key_id", "aws_secret_access_key"}
+
+
+def test_a_dev_loader_run_moves_the_rows_through_both_filesystem_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two real stages through the dev loader: sqlite to a local bucket, then bucket to duckdb."""
+    import duckdb
+    import yaml
+    from dag_tools.dlt_dev import build_runnables_from_defs
+
+    monkeypatch.chdir(tmp_path)
+    parts = _filesystem_stages(tmp_path)
+    root = tmp_path / "defs"
+    for name in ("first", "second"):
+        (root / name).mkdir(parents=True)
+    dest_first = parts["first"].dest_config  # keys that pick the credentials class; a file:// bucket ignores them
+    docs = {
+        "first": {"source_config": {"drivername": "sqlite", "database": "main", "schema": "main",
+                                   "credentials": f"sqlite:///{(tmp_path / 's.db').as_posix()}"},
+                  "dest_config": dest_first,
+                  "pipelines": {"orders_p": {"sources": ["orders"], "dest_schema": "landing"}}},
+        "second": {"source_config": {"upstream": {"component": "first", "pipeline": "orders_p"}},
+                   "dest_config": {"drivername": "duckdb", "credentials": str(tmp_path / "w.duckdb"),
+                                   "database": "warehouse", "schema": "curated"},
+                   "pipelines": {"orders_q": {"sources": ["orders"]}}},
+    }
+    for name, attributes in docs.items():
+        (root / name / "defs.yaml").write_text(
+            yaml.safe_dump({"type": "dag_tools.DltPipelineComponent", "attributes": attributes})
+        )
+    from dag_tools.dlt_dev import DefsError
+
+    with pytest.raises(DefsError, match=r"--tables names \['nope'\].*Tables: \['orders'\]"):
+        build_runnables_from_defs(str(root / "second" / "defs.yaml"), "orders_q", tables=["nope"])
+    # The first stage lands in the bucket its dest_config names; the second is redirected to a
+    # local DuckDB file, as `dagtools dlt --destination` does for a warehouse it cannot reach.
+    for name, pipeline, override in (
+        ("first", "orders_p", None), ("second", "orders_q", str(tmp_path / "w.duckdb")),
+    ):
+        for runnable in build_runnables_from_defs(
+            str(root / name / "defs.yaml"), pipeline, destination=override
+        ):
+            # The component's run passes the filesystem default `loader_file_format: parquet`
+            # itself; a dev runnable's run() does not, so the first stage is told.
+            runnable.run(**({"loader_file_format": "parquet"} if name == "first" else {}))
+    written = sorted(p for p in (tmp_path / "bucket").rglob("*.parquet"))
+    assert written, "the first stage wrote no parquet file to the bucket"
+    con = duckdb.connect(str(tmp_path / "w.duckdb"), read_only=True)
+    try:
+        assert sorted(r[0] for r in con.execute("SELECT id FROM curated.orders").fetchall()) == [1, 2]
+    finally:
+        con.close()
 
 
 # 6. nothing changes without `upstream` --------------------------------------------------------------
@@ -270,7 +504,7 @@ def postgres() -> Any:
         yield server
 
 
-@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.11 or newer")
+@pytest.mark.skipif(not HAS_BUILD_DEFS, reason="needs a Dagster whose load context has build_defs")
 def test_a_stage_reads_what_the_upstream_stage_wrote(
     postgres: Dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

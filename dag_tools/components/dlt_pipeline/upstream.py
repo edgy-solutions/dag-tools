@@ -1,21 +1,20 @@
 """Let a dlt stage name the dlt stage whose tables it reads: ``source_config.upstream``.
 
-``upstream: {component: <path under defs>, pipeline: <pipeline key>}`` derives the server,
-login and schema from the upstream's destination, and each table's asset key from the
-same helpers the upstream's own translator uses. dlt still reads the database itself;
-nothing goes through an IO manager. Needs ``context.load_component`` (Dagster 1.11+).
+``upstream: {component: <path under defs>, pipeline: <pipeline key>}`` takes each table's
+asset key from the assets the upstream builds (found by the ``dag_tools/dlt_pipeline``
+metadata its component stamps), and the login from the upstream's destination, written out
+or through ``io_manager``. dlt still reads the data itself; nothing goes through an IO
+manager. Needs ``context.build_defs`` (a recent Dagster).
 """
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 import dagster as dg
 
-from dag_tools.asset_wrappers.dlt_assets_factory import destination_asset_key, written_table_name
-from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
+from dag_tools.asset_wrappers.dlt_assets_factory import config_to_credentials
 from dag_tools.components.dlt_pipeline.connections import (
     resolve_destination_io_manager,
     resolve_source_connection,
 )
-from dag_tools.utils.env import update_from_env
 
 _SHAPE = "{component: <path under defs>, pipeline: <pipeline key>}"
 #: The upstream decides each of these, so none may be written next to ``upstream``.
@@ -24,8 +23,6 @@ _DECIDED_BY_UPSTREAM = (
     "connection", "type", "credentials",
 )
 _LOGIN_KEYS = ("drivername", "host", "port", "database", "username", "password")
-#: Their table names or keys are not ``<schema>.<table>`` of the written name.
-_UNSUPPORTED_DRIVERS = ("snowflake", "clickhouse")
 
 
 def is_upstream(value: Any) -> bool:
@@ -56,10 +53,11 @@ def resolve_upstream(
             f"(the upstream's destination); remove them"
         )
     loader = getattr(context, "load_component", None)
-    if loader is None:
+    builder = getattr(context, "build_defs", None)
+    if loader is None or builder is None:
         raise ValueError(
-            f"{where}: a reference to another file needs Dagster 1.11 or newer; "
-            f"Dagster {dg.__version__} is installed"
+            f"{where}: building another component needs a Dagster whose load context has "
+            f"`build_defs` (1.12.3 or newer); Dagster {dg.__version__} is installed"
         )
     from dag_tools.components.dlt_pipeline.component import DltPipelineComponent
 
@@ -73,81 +71,119 @@ def resolve_upstream(
             f"{where}: {ref['component']!r} has no pipeline {ref['pipeline']!r}; "
             f"its pipelines are {sorted(other.pipelines)}"
         )
-    if "io_manager" not in other.dest_config:
-        raise ValueError(
-            f"{where}: {ref['component']!r} does not write through dest_config.io_manager. "
-            f"The upstream writes through dest_config.io_manager so its destination can be "
-            f"read from one place"
-        )
-    if resolve_source_kind(other.source_config) is not LEGACY:
-        raise ValueError(
-            f"{where}: {ref['component']!r} reads through a source kind other than a SQL "
-            f"database, so the tables it wrote are not derived here"
-        )
-    destination, upstream_pipelines = resolve_destination_io_manager(
-        other.dest_config, other.pipelines, context
-    )
+    destination, _ = resolve_destination_io_manager(other.dest_config, other.pipelines, context)
     driver = destination.get("drivername")
     if driver in _UNSUPPORTED_DRIVERS:
         raise ValueError(
-            f"{where}: the upstream writes to {driver!r}, which names its tables another "
-            f"way; only a destination that writes <schema>.<table> can be read this way"
+            f"{where}: the upstream writes to {driver!r}, which is not read this way: "
+            f"{_UNSUPPORTED_DRIVERS[driver]}"
         )
-    attrs = dict(upstream_pipelines[ref["pipeline"]])
-    if not destination.get("database"):
-        raise ValueError(
-            f"{where}: the upstream's destination names no `database`, so the asset key "
-            f"of its tables is not known here; write `database` on its connection"
-        )
-    dest_schema = attrs["dest_schema"]
-    database = update_from_env({"database": destination["database"]}, True)["database"]  # type: ignore[index]
 
-    written = _written_tables(where, ref, attrs)
-    written_keys = {
-        name: destination_asset_key(database, dest_schema, driver, name) for name in written
-    }
-
+    written = _written_keys(where, ref, _built_defs(ref, builder))
     wanted = rest.get("source")
     keys: Dict[str, List[dg.AssetKey]] = {}
     for pipeline_key, pipeline_attrs in pipelines.items():
-        tables = list((pipeline_attrs or {}).get("sources", []) or [])
         found: List[dg.AssetKey] = []
-        for table in tables:
-            if not isinstance(table, str) or table not in written_keys:
+        for table in list((pipeline_attrs or {}).get("sources", []) or []):
+            if not isinstance(table, str) or table not in written:
                 raise ValueError(
                     f"{where}: pipeline {pipeline_key!r} reads table {table!r}, which "
                     f"pipeline {ref['pipeline']!r} of {ref['component']!r} did not write. "
-                    f"It wrote: {sorted(written_keys)}"
+                    f"It wrote: {sorted(written)}"
                 )
             if isinstance(wanted, Mapping) and table in wanted:
                 raise ValueError(
                     f"{where}: source_config.source names table {table!r}, but the upstream "
                     f"decides each table's asset key; remove it"
                 )
-            found.append(dg.AssetKey(written_keys[table]))
+            found.append(written[table])
         keys[pipeline_key] = found
 
-    merged: Dict[str, Any] = {k: destination[k] for k in _LOGIN_KEYS if k in destination}
-    merged["schema"] = dest_schema
+    merged = _login(where, ref, destination, list(written.values()))
     merged.update(rest)
     return merged, keys
 
 
-def _written_tables(where: str, ref: Mapping[str, Any], attrs: Mapping[str, Any]) -> List[str]:
-    """The table names the upstream pipeline writes, named as its translator names them."""
-    sources = list(attrs.get("sources", []) or [])
-    if not all(isinstance(s, str) for s in sources):
+#: Drivers whose upstream tables are not read through ``<database>/<schema>/<table>`` keys.
+_UNSUPPORTED_DRIVERS = {
+    "snowflake": "it writes each table as `<database>__<schema>__<table>`, so the key's "
+    "last segment is not the table in the warehouse",
+    "clickhouse": "it writes each table as `<schema>___<table>` in one key segment, so the "
+    "key has no schema to read",
+}
+#: The asset metadata that says which pipeline of a dlt component built an asset.
+PIPELINE_METADATA = "dag_tools/dlt_pipeline"
+_IN_PROGRESS: List[str] = []
+
+
+def _built_defs(ref: Mapping[str, Any], builder: Any) -> Any:
+    """What the upstream component builds, refusing a chain of stages that comes back to itself."""
+    name = f"{ref['component']}:{ref['pipeline']}"
+    if name in _IN_PROGRESS:
+        chain = " -> ".join([*_IN_PROGRESS[_IN_PROGRESS.index(name):], name])
+        raise ValueError(f"source_config.upstream: dlt stages read each other in a circle: {chain}")
+    _IN_PROGRESS.append(name)
+    try:
+        return builder(ref["component"])
+    finally:
+        _IN_PROGRESS.pop()
+
+
+def _written_keys(where: str, ref: Mapping[str, Any], defs: Any) -> Dict[str, dg.AssetKey]:
+    """The asset key of each table the upstream pipeline built, by the table's last segment."""
+    found: Dict[str, dg.AssetKey] = {}
+    for asset in defs.assets or []:
+        if not isinstance(asset, dg.AssetsDefinition):
+            continue
+        for spec in asset.specs:
+            stamp = (spec.metadata or {}).get(PIPELINE_METADATA)
+            if getattr(stamp, "value", stamp) != ref["pipeline"]:
+                continue
+            table = spec.key.path[-1]
+            if table in found:
+                raise ValueError(
+                    f"{where}: pipeline {ref['pipeline']!r} of {ref['component']!r} built "
+                    f"{found[table].to_user_string()!r} and {spec.key.to_user_string()!r}, "
+                    f"which are both table {table!r}"
+                )
+            found[table] = spec.key
+    if not found:
         raise ValueError(
-            f"{where}: pipeline {ref['pipeline']!r} of {ref['component']!r} reads asset "
-            f"keys, not tables, so what it wrote is not derived here"
+            f"{where}: pipeline {ref['pipeline']!r} of {ref['component']!r} built no assets "
+            f"carrying {PIPELINE_METADATA!r}, so there is no table to read"
         )
-    if attrs.get("table_prefix"):
+    return found
+
+
+def _login(
+    where: str, ref: Mapping[str, Any], destination: Mapping[str, Any], keys: List[dg.AssetKey]
+) -> Dict[str, Any]:
+    """The source login that reads what the upstream's destination holds."""
+    if destination.get("drivername") == "filesystem":
+        bucket = (destination.get("destination") or {}).get("bucket_url")
+        if not bucket:
+            raise ValueError(
+                f"{where}: the upstream writes to a filesystem destination with no "
+                f"`destination.bucket_url`, which is where the downstream reads"
+            )
+        declared = set(config_to_credentials(dict(destination)).get_resolvable_fields())
+        login = {
+            k: v for k, v in destination.items()
+            if k in declared and k not in ("query", "drivername", "destination")
+        }
+        login["drivername"] = "filesystem"
+        login["destination"] = {"bucket_url": bucket}
+        return login
+    login = {k: destination[k] for k in _LOGIN_KEYS if k in destination}
+    schemas = {key.path[-2] for key in keys}
+    if len(schemas) != 1:
         raise ValueError(
-            f"{where}: pipeline {ref['pipeline']!r} sets table_prefix, which only a "
-            f"source kind other than a SQL database reads; its tables are not derived here"
+            f"{where}: pipeline {ref['pipeline']!r} of {ref['component']!r} built tables in "
+            f"several schemas {sorted(schemas)}; a stage reads one schema, so give the "
+            f"upstream pipeline a single `dest_schema`"
         )
-    override: Optional[str] = (attrs.get("pipeline_kwargs") or {}).get("table_name")
-    return sorted({written_table_name(s, override) for s in sources})
+    login["schema"] = schemas.pop()
+    return login
 
 
 def resolve_references(
