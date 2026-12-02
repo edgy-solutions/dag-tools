@@ -106,6 +106,32 @@ These are the changes an upgrading deployment can meet:
 
 - **`DltPipelineComponent` `source_config`, `dest_config` and `staging_config` keep quoted strings as written.** Dagster reads every non-template string in component YAML as a Python literal, so `"5432"` became 5432 and `"1.10"` became 1.1; a bucket, key prefix, password or version made of digits could not be written. The three fields are now `Settings` (`dag_tools.utils.settings`, as `ConnectionsComponent` uses); `staging_config` is `Optional[Settings] = None`. Templates (`"{{ env('PORT') }}"`) still render, and `connection`, `io_manager`, `upstream` and `{env: NAME}` pass through unchanged. A signature changed (the field types of `DltPipelineComponent`); no export and no default changed. Behaviour change: a quoted literal such as `port: "5432"` was an int and is now a str. No YAML in this repo writes one, and a str port still builds the connection (`config_to_credentials` sets it and dlt reads it back as 5432), so nothing is coerced there.
 
+### Fixed
+
+- **A YAML `modification_date` cursor on a filesystem source reaches the file lister.** `table_config`
+  cursors and `hints:` arrive as a dict, and the filesystem branch of `build_dlt_source` recognised only a
+  `dlt.sources.incremental`, so the cursor stayed on the parquet rows: a `modification_date` column was
+  tracked (or missing) and every file was re-read each run. A dict naming `modification_date` is now made a
+  `dlt.sources.incremental` for `filesystem(...)` and taken off the rows, as the Python form always was.
+  No signature, export or default changed.
+- **Every unit of a filesystem pipeline keeps its `modification_date` cursor.** The filesystem branch moved the
+  cursor to the lister by deleting it from the config's own hints, which every unit of that config (two
+  schemas holding a table of one name), every later build of it, and any pipeline built from the same hints
+  dict in Python read afterwards. Those got no cursor at all: every file re-read each run. The hints are now
+  left as written, and each unit gets its own cursor. No signature, export or default changed.
+
+### Known limits
+
+These are unchanged in this release and planned for the next.
+
+- **One source table read by two pipelines fails the location load.** When a table is read by a YAML
+  `DltPipelineComponent` and by a Python pipeline, or by two components, both declare an external `AssetSpec`
+  for its key, and the component adds metadata to one of them. Dagster refuses the two conflicting specs.
+  Until it is fixed, read such a table from one place.
+- **Two YAML files cannot share one dlt pipeline name.** Each component's pipeline name must be unique across
+  the location, so two stages that write to one dlt pipeline (one state) must stay in one file, or one of
+  them in Python.
+
 ## 0.21.0 — 2026-12-01
 
 Cut at `3cb00e6`. The release that adds Airbyte (#177) and Databricks (#182) as components, and
