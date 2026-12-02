@@ -121,7 +121,7 @@ There are **three** ways to size a pipeline's k8s resources, all landing on the 
 
 For Python callers of `create_dlt_assets`, the same helper is available directly: `dag_tools.utils.k8s.resolve_k8s_resource_tags("<PREFIX>")`.
 
-**Source login and destination from `ConnectionsComponent`.** A dlt component can name a shared connection for its source and an SQL IO manager for its destination, so dlt writes where that IO manager reads. Both references need Dagster 1.11+ (`load_component`) and are not read by `dagtools dlt`.
+**Source login and destination from `ConnectionsComponent`.** A dlt component can name a shared connection for its source and an SQL IO manager for its destination, so dlt writes where that IO manager reads. Both references need Dagster 1.12.3+ (`load_component`); `dagtools dlt` resolves them too, on any Dagster.
 
 ```yaml
 # connections/defs.yaml
