@@ -300,3 +300,41 @@ def test_another_file_is_refused_by_name_where_dagster_cannot_load_it() -> None:
     )
     with pytest.raises(ValueError, match=rf"resources\.io: .*Dagster 1\.11 or newer; Dagster {dg.__version__} is installed"):
         component.build_defs(_NoLoadComponent())  # type: ignore[arg-type]
+
+
+# resources that are not databases ------------------------------------------------------------
+
+def test_a_third_party_class_needs_no_connection() -> None:
+    from dagster_aws.s3 import S3Resource
+
+    resources = build(
+        """
+resources:
+  api_store:
+    class: dagster_aws.s3.S3Resource
+    region_name: eu-west-1
+    aws_access_key_id: {env: T_S3_KEY}
+"""
+    )
+    same(resources["api_store"], S3Resource.model_validate(
+        {"region_name": "eu-west-1", "aws_access_key_id": dg.EnvVar("T_S3_KEY")}
+    ))
+
+
+def test_an_object_store_connection_fills_a_third_party_resource() -> None:
+    from dagster_aws.s3 import S3Resource
+
+    resources = build(
+        """
+connections:
+  store:
+    protocol: s3
+    endpoint_url: {env: T_S3_ENDPOINT}
+    region: eu-west-1
+resources:
+  object_store: {class: dagster_aws.s3.S3Resource, connection: store}
+"""
+    )
+    same(resources["object_store"], S3Resource.model_validate(
+        {"endpoint_url": dg.EnvVar("T_S3_ENDPOINT"), "region_name": "eu-west-1"}
+    ))

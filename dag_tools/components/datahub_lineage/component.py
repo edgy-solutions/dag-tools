@@ -31,6 +31,7 @@ from dag_tools.components.datahub_lineage.platforms import (
     UNKNOWN_PLATFORM,
     resolve_platform,
 )
+from dag_tools.components.connections import datahub as _datahub
 from dag_tools.utils.translation_registry import AssetNormalizationRegistry
 
 # External imports required for Datahub Integration
@@ -710,12 +711,13 @@ class DatahubLineageComponent(Component, Resolvable, Model):
         # missing nested field. An earlier version passed ``{"server": ...}``
         # flat, so building the sensor always failed pydantic validation —
         # i.e. this component could never actually register anything.
-        config_source = self.datahub_config or {}
+        config_source, _ = _datahub.merged(self.datahub_config or {}, context)
 
         def _resolve(value: Any) -> Any:
             return value.get_value() if isinstance(value, EnvVar) else value
 
-        resolved_server = _resolve(config_source.get("server", ""))
+        # An unset variable reads as an absent server, so a deployment without it still loads.
+        resolved_server = _resolve(config_source.get("server", "")) or ""
 
         client_params: Dict[str, Any] = {"server": resolved_server}
 

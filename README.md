@@ -183,6 +183,15 @@ attributes:
     DBT_SHOP_PASSWORD: {env: WAREHOUSE_PASSWORD}
 ```
 
+DataHub's server and token can be written once, as a connection in a `ConnectionsComponent` (section 22), and referenced from this component and from `DatahubLineageComponent` (Dagster 1.11+):
+
+```yaml
+datahub_config:
+  connection: {component: connections, name: catalog}   # catalog: {server: {env: DATAHUB_GMS_URL}, token: {env: DATAHUB_TOKEN}}
+```
+
+Only `server` and `token` are read from the connection; a key also written in `datahub_config` is refused. If the server variable is unset, the dbt DataHub publish fails naming it (a written `server` still defaults to `http://localhost:8080`).
+
 Instead of writing each login variable, a project can name a connection (or a SQL IO manager) in a `ConnectionsComponent` file:
 
 ```yaml
@@ -1072,6 +1081,18 @@ attributes:
 - **Classes:** `sql`, `arrow`, `delta`, or a dotted path to any Dagster resource class. An entry's own keys go on top of the connection's.
 - **Shapes:** the class's fields decide how settings are laid out (a `config` block, an `fs` variant with `common`, or flat). `host`/`account`, `username`/`user` and the like are matched either way; an unknown key is refused by name.
 - **Secrets:** write `{env: NAME}`, not `{{ env('NAME') }}`; the template is read at load.
+
+### 23. One entry point for a project of YAML alone (`dag_tools.project_defs`)
+
+Point the code location at one module instead of a per-deployment `definitions.py`:
+
+```yaml
+# workspace / code location
+python_module: {module_name: dag_tools.project_defs, attribute: defs}
+# env: DAG_TOOLS_PROJECT_ROOT=/opt/project
+```
+
+The root holds `dg.toml` (`[project]` with `root_module = "<module>"`) and the components as `<module>/defs/<folder>/defs.yaml`; no Python file is needed (`<module>` and `defs` are namespace packages). `defs` needs Dagster 1.11+, and before it loads the folder `check_stage_names` refuses a dlt pipeline name or an asset key that two components both build, naming both files.
 
 ## Setup & Development
 
