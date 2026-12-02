@@ -222,7 +222,7 @@ def test_an_unknown_name_is_refused_with_the_field(project_dir: Path) -> None:
 
 
 def test_without_load_component_the_refusal_names_the_version(project_dir: Path) -> None:
-    with pytest.raises(ValueError, match=rf"needs Dagster 1\.11 or newer; Dagster {dg.__version__} is installed"):
+    with pytest.raises(ValueError, match=rf"needs Dagster 1.12.3 or newer; Dagster {dg.__version__} is installed"):
         # Dagster 1.10 has no `load_component`; on 1.13 `load` reads the attribute, so ask `_derive`.
         component = CustomDbtProjectComponent.resolve_from_dict(
             attributes(project_dir, connection=CONN, profile_env_prefix="DBT_PROJ")
@@ -264,7 +264,7 @@ def test_a_component_without_the_keys_sets_what_profile_env_says(project_dir: Pa
 
 # 7. the real loader ----------------------------------------------------------------------
 
-@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.11 or newer")
+@pytest.mark.skipif(not HAS_LOAD_COMPONENT, reason="needs Dagster 1.12.3 or newer")
 def test_the_real_tree_loads_it_and_dbt_parses_what_it_set(
     project_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -150,24 +150,35 @@ def import_type(where: str, dotted: Any) -> Any:
 
 
 class DevContext:
-    """What the resolution functions read from a load context: ``load_component``.
+    """What the resolution functions read from a load context: ``load_component``, ``build_defs``.
 
     ``load_component(path)`` reads ``<root>/<path>/defs.yaml``, renders its env templates,
     and builds the class its ``type`` names, as Dagster's own loader does. Each path is
-    read once. ``template_env`` lists the variables the templates of every file read so far
-    named, for ``dagtools ... env``.
+    read once. ``build_defs(path)`` builds that component's definitions, once, with a context
+    of its own whose ``path`` is its folder. ``template_env`` lists the variables the
+    templates of every file read so far named, for ``dagtools ... env``.
     """
 
-    def __init__(self, root: Any) -> None:
+    def __init__(self, root: Any, path: Optional[Any] = None, _share: Optional["DevContext"] = None) -> None:
         self.root = Path(root)
-        self.template_env: List[str] = []
-        self._loaded: Dict[str, Any] = {}
+        self.path = Path(path) if path is not None else self.root
+        self.template_env: List[str] = _share.template_env if _share else []
+        self._loaded: Dict[str, Any] = _share._loaded if _share else {}
+        self._built: Dict[str, Any] = _share._built if _share else {}
 
     def load_component(self, path: Any) -> Any:
         key = str(path)
         if key not in self._loaded:
             self._loaded[key] = self._read(key)
         return self._loaded[key]
+
+    def build_defs(self, path: Any) -> Any:
+        key = str(path)
+        if key not in self._built:
+            component = self.load_component(key)
+            child = DevContext(self.root, self.root / key, _share=self)
+            self._built[key] = component.build_defs(child)
+        return self._built[key]
 
     def _read(self, path: str) -> Any:
         folder = self.root / path

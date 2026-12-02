@@ -2,7 +2,7 @@
 
 ``source_config.connection`` names a connection; ``dest_config.io_manager`` names an IO
 manager resource. Both point at another file, so both need ``context.load_component``
-(Dagster 1.11 or newer) and are read when Dagster loads the code location.
+(Dagster 1.12.3 or newer) and are read when Dagster loads the code location.
 """
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -34,7 +34,7 @@ def _load(where: str, ref: Any, context: Any) -> Tuple[ConnectionsComponent, str
     loader = getattr(context, "load_component", None)
     if loader is None:
         raise ValueError(
-            f"{where}: a reference to another file needs Dagster 1.11 or newer; "
+            f"{where}: a reference to another file needs Dagster 1.12.3 or newer; "
             f"Dagster {dg.__version__} is installed"
         )
     other = loader(ref["component"])

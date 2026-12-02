@@ -77,7 +77,7 @@ class CustomDbtProjectComponent(DbtProjectComponent):
         Optional[Dict[str, str]],
         Resolver(as_written, model_field_type=Optional[Dict[str, str]], description=(
             "`{component: <path under defs>, name: <name>}`: a connection in a ConnectionsComponent "
-            "file. Its settings become the variables `profile_env_prefix` names. Needs Dagster 1.11."
+            "file. Its settings become the variables `profile_env_prefix` names. Needs Dagster 1.12.3."
         ))
     ] = None
     io_manager: Annotated[

@@ -9,7 +9,7 @@ Pull requests: #186 (ConnectionsComponent), #188 and #189 (dlt `connection`, `io
 #191 (dbt `connection`/`io_manager`), #192 (`dagtools dbt`, `dagtools dlt` reading references),
 #193 (DataHub connection, entry point, names across stages).
 
-Releases after 0.21.0. Needs Dagster 1.11+ only for a reference to another component and for the
+Releases after 0.21.0. Needs Dagster 1.12.3+ only for a reference to another component and for the
 entry point; on Dagster 1.10 those are refused by name and everything else is unchanged.
 
 ## What each piece replaces
