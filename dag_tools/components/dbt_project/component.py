@@ -16,6 +16,7 @@ from dagster.components.resolved.model import Resolver
 from dagster_dbt import DbtCliResource, DbtProjectComponent
 
 from dag_tools.components.dbt_project.translator import NormalizingDbtTranslator
+from dag_tools.utils.settings import as_written, env_refs, is_env_ref, read_env_ref
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +59,30 @@ class CustomDbtProjectComponent(DbtProjectComponent):
             "input. dbt writes them itself. The resource has to exist in the same Definitions."
         ))
     ] = None
+    profile_env: Annotated[
+        Optional[Dict[str, Any]],
+        Resolver(as_written, model_field_type=Optional[Dict[str, Any]], description=(
+            "Environment variables `profiles.yml` reads with `env_var()`, by name. A value of "
+            "`{env: NAME}` comes from another variable. They are set in the process that loads "
+            "the component, for dbt to inherit."
+        ))
+    ] = None
+
+    def __post_init__(self) -> None:
+        # Before anything else: `dagster-dbt project prepare-and-package` parses the project
+        # of a component whose definitions it never builds.
+        self._set_profile_env()
+
+    def _set_profile_env(self, strict: bool = False) -> None:
+        """Not every process runs dbt, so an unset reference only matters to one that does."""
+        for name, value in (self.profile_env or {}).items():
+            if value is None or (not strict and is_env_ref(value) and value["env"] not in os.environ):
+                continue
+            os.environ[name] = str(read_env_ref(f"profile_env.{name}", value))
 
     def build_defs(self, context: Optional[dg.ComponentLoadContext]) -> dg.Definitions:
         """``context`` may be ``None``, for a hand-written ``Definitions``."""
+        self._set_profile_env()  # another project may have set the same names since
         build = getattr(self, "build_defs_from_state", None)
         if context is not None or build is None:
             return super().build_defs(context)
@@ -130,7 +152,8 @@ class CustomDbtProjectComponent(DbtProjectComponent):
 
     def execute(self, context: AssetExecutionContext, dbt: DbtCliResource) -> Iterator:
         """Override to inject the datahub publishing step during the dbt build."""
-        
+        self._set_profile_env(strict=True)
+
         if not self.datahub_config:
             # Fall back to standard native execution if not integrated
             yield from super().execute(context, dbt)
@@ -260,6 +283,8 @@ def build_dbt_component(
     attrs = {k: v for k, v in attributes.items() if v is not None}
     if base_dir is not None:
         attrs["project"] = _anchored(attrs.get("project"), Path(base_dir))
+    if "profile_env" in attrs:
+        attrs["profile_env"] = env_refs(attrs["profile_env"])
     return CustomDbtProjectComponent.resolve_from_dict(attrs)
 
 
