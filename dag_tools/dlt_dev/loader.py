@@ -146,6 +146,15 @@ def build_runnables_from_defs(
                 f"settings out in {section} for a local run."
             )
 
+    upstream_ref = (attributes.get("source_config") or {}).get("upstream")
+    if isinstance(upstream_ref, dict) and set(upstream_ref) == {"component", "pipeline"}:
+        raise DefsError(
+            f"{path}: source_config.upstream names another component. These references "
+            f"are read when Dagster loads the code location; `dagtools dlt` does "
+            f"not read them yet. Run the pipeline through Dagster, or write the "
+            f"settings out in source_config for a local run."
+        )
+
     attrs = dict(pipelines[pipeline])
     declared_sources = list(attrs.pop("sources", []) or [])
     sources = list(tables) if tables else declared_sources

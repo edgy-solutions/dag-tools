@@ -561,6 +561,27 @@ def db_supports_schema(platform: str) -> bool:
     return platform != "clickhouse"
 
 
+def written_table_name(resource_table_name: str, override: Optional[str] = None) -> str:
+    """The table name a dlt resource lands under: the pipeline's ``table_name`` or the lowered name.
+
+    Shared by the translator and by a dlt stage that reads what another stage wrote,
+    so the two cannot name one table differently.
+    """
+    return override or resource_table_name.lower()
+
+
+def destination_asset_key(
+    dest_database: str, dest_schema: str, dest_driver: Optional[str], table: str
+) -> List[str]:
+    """The asset key segments of a table dlt wrote (before any ``base_distinction``)."""
+    key = ["dlt", dest_database]
+    if db_supports_schema(dest_driver):
+        key.extend([dest_schema, table])
+    else:
+        key.append(f"{dest_schema}___{table}")
+    return key
+
+
 def _distinction_part(value: Any, field: str) -> str:
     """Refuse by NAME rather than by ``AttributeError``.
 
@@ -695,13 +716,10 @@ class CustomDagsterDltTranslator(DagsterDltTranslator):
             resource_name,
         ]
 
-        key = ["dlt", self.dest_database]
-        target_table = self.table_name or data.resource.table_name.lower()
-
-        if db_supports_schema(self.dest_driver):
-            key.extend([self.dest_schema, target_table])
-        else:
-            key.append(f"{self.dest_schema}___{target_table}")
+        key = destination_asset_key(
+            self.dest_database, self.dest_schema, self.dest_driver,
+            written_table_name(data.resource.table_name, self.table_name),
+        )
 
         if key == deps or self.dest_driver == "filesystem":
             key = [key[0]] + self.base_distinction + key[1:]
