@@ -12,15 +12,24 @@ it back are named.
 
 ## 0.22.0 — 2026-12-02
 
+**Two changes can affect an upgrading deployment.** Both come from #196 and both concern `DltPipelineComponent`:
+
+- **A quoted number in `source_config`, `dest_config` or `staging_config` now stays a string.** `port: "5432"` used to
+  arrive as the int 5432 and now arrives as the str `"5432"`; `"1.10"` stays `"1.10"` instead of becoming 1.1. Write
+  the value unquoted (`port: 5432`) where the number is wanted. A string port still builds the connection, and
+  templates such as `"{{ env('PORT') }}"` render as before.
+- **`source_config`, `dest_config` and `staging_config` are now `Settings` fields** (`dag_tools.utils.settings`), which
+  is what keeps YAML strings as written. A signature change. In Python the fields are still `Dict[str, Any]`, so a
+  component built with plain dicts needs no change.
+
 Cut at `9c46fbc`. The release that lets a deployment be written in YAML alone: a server login declared once in
 `ConnectionsComponent` (#186) and used by dlt (#188), by dbt (#185, #191) and for DataHub (#193); a dlt stage that reads
 what an upstream stage wrote (#189), with its keys taken from the upstream's built assets, and `source_keys` for a stage
 built elsewhere (#196); `dagtools dbt`, and `dagtools dlt` resolving those references (#192); and one entry point,
 `dag_tools.project_defs`, that refuses a pipeline name or asset key two components share (#193). Also the filesystem
 `modification_date` cursor fixed for YAML (#197), the synthetic `ev_versions` demo dataset (#181, re-pointed by #190),
-the lane-trailer ruling corrected (#184), and the upgrade notes (#194) with the local floor setup (#198). **One change
-can meet existing configuration:** a quoted number in a dlt `source_config`, `dest_config` or `staging_config` now stays
-a string (#196, first bullet below). Everything else is new and optional. **No asset key moves.** Two signatures change:
+the lane-trailer ruling corrected (#184), and the upgrade notes (#194) with the local floor setup (#198). Apart from
+the two changes above, everything is new and optional. **No asset key moves.** Two signatures change:
 `build_runnables_from_defs` gains the keyword `defs_root`, appended last, and `DltPipelineComponent`'s
 `source_config`, `dest_config` and `staging_config` become `Settings` fields (#196). Component references
 (`connection`, `io_manager`, `upstream`) need Dagster 1.12.3 or newer.
