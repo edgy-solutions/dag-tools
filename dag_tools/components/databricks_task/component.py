@@ -17,6 +17,7 @@ from dagster.components.resolved.model import Model, Resolver
 from dag_tools.components.databricks_task.pipes import PIPES_TASKS
 from dag_tools.components.databricks_task.runner import run_task, run_task_with_pipes
 from dag_tools.utils.env import ExpandedEnvVar
+from dag_tools.utils.yaml_values import Settings, as_written as _as_written
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -28,22 +29,6 @@ _MAX_KINDS = 3
 PIPES_LIBRARY: Dict[str, Any] = {"pypi": {"package": "dagster-pipes"}}
 
 
-def _as_written(context: ResolutionContext, value: Any) -> Any:
-    """Resolve templates and nothing else.
-
-    Dagster reads every string as a Python literal where it can, so ``"3"`` would reach
-    the API as a number and ``"1.10"`` as ``1.1``.
-    """
-    if isinstance(value, str):
-        return context.resolve_value(value) if "{{" in value or "{%" in value else value
-    if isinstance(value, Mapping):
-        return {k: _as_written(context, v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_as_written(context, v) for v in value]
-    return value
-
-
-Settings = Annotated[Dict[str, Any], Resolver(_as_written, model_field_type=Dict[str, Any])]
 Libraries = Annotated[
     Optional[List[Dict[str, Any]]],
     Resolver(_as_written, model_field_type=Optional[List[Dict[str, Any]]]),

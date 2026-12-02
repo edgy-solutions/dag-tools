@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from dag_tools.components.dbt_project import CustomDbtProjectComponent
     from dag_tools.components.contract_mapping import ContractMappingComponent
     from dag_tools.components.datahub_lineage import DatahubLineageComponent
+    from dag_tools.components.connections import ConnectionsComponent
     from dag_tools.components.databricks_task import DatabricksTaskComponent
     from dag_tools.components.document_tables import DocumentTablesComponent
     from dag_tools.components.otel_api_sync import OtelApiSyncComponent
@@ -24,6 +25,7 @@ _module_lookup = {
     "ContractMappingComponent": "dag_tools.components.contract_mapping.component",
     "ClassificationPropagationComponent": "dag_tools.components.classification_propagation.component",
     "DatahubLineageComponent": "dag_tools.components.datahub_lineage.component",
+    "ConnectionsComponent": "dag_tools.components.connections.component",
     "DatabricksTaskComponent": "dag_tools.components.databricks_task.component",
     "DocumentTablesComponent": "dag_tools.components.document_tables.component",
     "OtelApiSyncComponent": "dag_tools.components.otel_api_sync.component",

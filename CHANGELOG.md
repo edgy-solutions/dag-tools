@@ -14,6 +14,12 @@ it back are named.
 
 ### Added
 
+- **`ConnectionsComponent`: a server login declared once, resources built from it in YAML.** `connections` holds
+  named settings; `resources` builds IO managers (`sql`, `arrow`, `delta`, or any dotted-path resource class)
+  from them, and `{env: NAME}` is read when a run uses the resource, not at load. New export
+  `dag_tools.ConnectionsComponent`; new `dag_tools/utils/yaml_values.py` (`as_written`, `Settings`), moved out of the
+  Databricks component with its behaviour unchanged. No existing signature, export or default changes.
+
 - **`program_b_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
   `ev_fixture` when `DAG_TOOLS_DEMO_MODE` is on, so a reader that compares versions has rows to read.
   The release does not materialize it and nobody is granted it. The steps that publish it are in
