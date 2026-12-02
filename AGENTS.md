@@ -43,6 +43,7 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/audit.md — ReadAuditComponent, TaggedWarehouseComponent (§4j).
 - docs/agents/contract-mapping.md — ContractMappingComponent (§4k).
 - docs/agents/dbt-datahub.md — CustomDbtProjectComponent (§4i).
+- docs/agents/project-defs.md — the generic entry point, names checked across components (§4w).
 - docs/agents/repo-rules.md — reuse, components, configuration, backwards compatibility,
   which docs move together (§1, §2, §5, §6, §7).
 - Comments citing "AGENTS.md" with a section number (§4l, section 6) mean the

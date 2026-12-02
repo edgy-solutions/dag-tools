@@ -1,4 +1,4 @@
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from dagster import AssetsDefinition, Definitions
 from dagster.components import Component, ComponentLoadContext
@@ -48,6 +48,14 @@ def _claim_names(
                 f"{name!r}: {named}. A pipeline's name is its `name:`, or its key "
                 f"when `name:` is unset. Give one of them a different `name:`."
             )
+
+
+def pipeline_name(pipeline_key: str, attributes: Mapping[str, Any]) -> Any:
+    """What a pipeline is called: its `name:`, or its key when `name:` is unset.
+
+    `dlt.pipeline` gets this plus ``_pipeline``, so two pipelines with one name share dlt state.
+    """
+    return attributes.get("name", pipeline_key)
 
 
 class DltPipelineComponent(Component, Resolvable, Model):
@@ -134,10 +142,9 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 ),
             )
 
-            pydantic_config = DltAssetGroupConfig(
-                name=pipeline_attrs.pop("name", pipeline_key),
-                **pipeline_attrs
-            )
+            name = pipeline_name(pipeline_key, pipeline_attrs)
+            pipeline_attrs.pop("name", None)
+            pydantic_config = DltAssetGroupConfig(name=name, **pipeline_attrs)
 
             assets = create_dlt_assets(
                 # Asset keys, when an upstream wrote the tables: that is the

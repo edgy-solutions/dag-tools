@@ -15,6 +15,7 @@ from dagster.components import ResolutionContext
 from dagster.components.resolved.model import Resolver
 from dagster_dbt import DbtCliResource, DbtProjectComponent
 
+from dag_tools.components.connections import datahub as _datahub
 from dag_tools.components.dbt_project import connection as _connection
 from dag_tools.components.dbt_project.translator import NormalizingDbtTranslator
 from dag_tools.utils.settings import as_written, env_refs, is_env_ref, read_env_ref
@@ -25,8 +26,6 @@ _BY_HAND = (
     "{field} names another component; it is read when Dagster loads the code location. "
     "Write the variables in profile_env for a hand-built component"
 )
-
-
 @dataclass
 class CustomDbtProjectComponent(DbtProjectComponent):
     """A custom DbtProjectComponent that executes Datahub lineage ingestion
@@ -98,6 +97,7 @@ class CustomDbtProjectComponent(DbtProjectComponent):
     ] = None
 
     def __post_init__(self) -> None:
+        _datahub.reference(self.datahub_config)  # refuse a bad shape before anything else
         field = _connection.reference_field(self.connection, self.io_manager)
         if field is None and self.profile_env_prefix is not None:
             raise ValueError("profile_env_prefix is written but neither connection nor io_manager is")
@@ -130,7 +130,22 @@ class CustomDbtProjectComponent(DbtProjectComponent):
         component = super().load(attributes, context)
         if component._reference_field is not None:
             component._derive(context)
+        if component._datahub_ref is not None:
+            component._derive_datahub(context)
         return component
+
+    @property
+    def _datahub_ref(self) -> Optional[Mapping[str, str]]:
+        return _datahub.reference(self.datahub_config)
+
+    def _derive_datahub(self, context: Any) -> None:
+        self._datahub_settings, self._datahub_supplied = _datahub.merged(self.datahub_config or {}, context)
+
+    @property
+    def _datahub(self) -> Dict[str, Any]:
+        """``datahub_config`` as the publish step reads it: the connection's settings merged in."""
+        found = getattr(self, "_datahub_settings", None)
+        return found if found is not None else dict(self.datahub_config or {})
 
     def _derive(self, context: Any) -> None:
         field = self._reference_field or ""
@@ -158,6 +173,8 @@ class CustomDbtProjectComponent(DbtProjectComponent):
 
     def build_defs(self, context: Optional[dg.ComponentLoadContext]) -> dg.Definitions:
         """``context`` may be ``None``, for a hand-written ``Definitions``."""
+        if self._datahub_ref is not None and getattr(self, "_datahub_settings", None) is None:
+            self._derive_datahub(context)
         if self._reference_field is not None and not getattr(self, "_derived_env", None):
             if context is None or getattr(context, "load_component", None) is None:
                 raise ValueError(_BY_HAND.format(field=self._reference_field))
@@ -298,9 +315,14 @@ class CustomDbtProjectComponent(DbtProjectComponent):
             def _resolve(value: Any) -> Any:
                 return value.get_value() if isinstance(value, EnvVar) else value
 
-            datahub_url = _resolve(
-                self.datahub_config.get("server", "http://localhost:8080")
-            )
+            settings = self._datahub
+            server = settings.get("server", "http://localhost:8080")
+            datahub_url = _resolve(server)
+            if datahub_url is None and "server" in getattr(self, "_datahub_supplied", {}):
+                raise ValueError(
+                    f"datahub_config.connection: the server is {{env: {server.env_var_name}}} "
+                    f"and {server.env_var_name} is not set"
+                )
 
             # A PAT is required when the metadata service runs with
             # METADATA_SERVICE_AUTH_ENABLED=true (the correct posture, and
@@ -310,7 +332,7 @@ class CustomDbtProjectComponent(DbtProjectComponent):
             # because `infer_dbt_schemas` reads schemaMetadata back out of
             # GMS *before* emitting, the failure surfaces as a source-side
             # HTTPError with zero events produced, not as a sink error.
-            token = _resolve(self.datahub_config.get("token")) or os.environ.get(
+            token = _resolve(settings.get("token")) or os.environ.get(
                 "DATAHUB_TOKEN"
             )
 
@@ -368,6 +390,8 @@ def build_dbt_component(
     component = CustomDbtProjectComponent.resolve_from_dict(attrs)
     if component._reference_field is not None:
         raise ValueError(_BY_HAND.format(field=component._reference_field))
+    if component._datahub_ref is not None:
+        raise ValueError(_datahub.BY_HAND)
     return component
 
 

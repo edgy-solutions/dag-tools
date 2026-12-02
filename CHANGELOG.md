@@ -14,6 +14,22 @@ it back are named.
 
 ### Added
 
+- **A YAML-only project has one entry point.** New module `dag_tools.project_defs` with `defs` (a
+  `@dg.definitions` function, Dagster 1.11+) and `check_stage_names(tree)`. A code location points at
+  `python_module: {module_name: dag_tools.project_defs, attribute: defs}` with `DAG_TOOLS_PROJECT_ROOT` set; no
+  `definitions.py`. Before building, a dlt pipeline name used by two `DltPipelineComponent` files, or an asset key
+  built by two YAML components, is refused naming both files. New helper `pipeline_name` in
+  `dlt_pipeline/component.py`, which `build_defs` now calls for the name it used to read inline (same value).
+  No existing signature, export or default changes.
+
+- **DataHub's server and token can come from a connections file.** New optional key `datahub_config.connection`
+  (`{component: <path under defs>, name: <name>}`, Dagster 1.11+) on `CustomDbtProjectComponent` and
+  `DatahubLineageComponent`. Only `server` and `token` are read; `protocol` is ignored, another key or one also
+  written in `datahub_config` is refused by name. The dbt publish step now fails naming an unset `server` variable,
+  only when the server comes from a connection; a written server behaves as before. `DatahubLineageComponent` reads
+  an unset `server` variable as an absent server (it raised a validation error before). No existing signature,
+  export or default changes.
+
 - **`CustomDbtProjectComponent` fills `profile_env` from a connections file.** New optional keys `connection` and `io_manager` (`{component: <path under defs>, name: <name>}`, Dagster 1.11+) and `profile_env_prefix`: each setting of the named connection, or the merged settings of the named SQL IO manager, becomes `<prefix>_<KEY>`, `{env: NAME}` kept; `io_manager` also sets `io_manager_key`. The component's `load` is overridden to read them, since `prepare-and-package` never builds definitions; new private module `dbt_project/connection.py` (the dlt helpers are untouched). No existing signature, export or default changes.
 
 - **A dlt stage reads what an upstream dlt stage wrote.** New optional key `source_config.upstream`
