@@ -139,6 +139,10 @@ attributes:
   k8s_resource_env_prefix: "DBT_BUILD"
   # Optional: the IO manager Python assets read this project's tables with.
   io_manager_key: "warehouse_io_manager"
+  # Optional: what profiles.yml reads with env_var(). Set before dbt parses or runs.
+  profile_env:
+    DBT_SHOP_HOST: "warehouse.internal"
+    DBT_SHOP_PASSWORD: {env: WAREHOUSE_PASSWORD}
 ```
 
 Every key, and every upstream of one, goes through `AssetNormalizationRegistry`: a model is `dbt/<database>/<schema>/<model>`. A source over a table an `AirbyteComponent` fills is that component's asset, if the Airbyte component loads first. `translation` must not change a key: upstreams would not follow it.

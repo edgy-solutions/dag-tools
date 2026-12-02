@@ -15,7 +15,7 @@ from dagster.components.resolved.model import Model, Resolver
 
 from dag_tools.utils.env import update_from_env
 from dag_tools.utils.helper import ConfigureFromDict
-from dag_tools.utils.yaml_values import as_written
+from dag_tools.utils.settings import as_written
 
 Entries = Annotated[
     Dict[str, Dict[str, Any]],

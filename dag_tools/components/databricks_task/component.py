@@ -4,25 +4,22 @@ Each entry is one asset, materialized by a one-time Databricks run. Notebooks, P
 scripts and wheels run in a Dagster Pipes session, so they can report metadata and logs.
 """
 import copy
-import os
 import re
 from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Mapping, Optional
 
 import dagster as dg
-from dagster.components import Component, ComponentLoadContext, ResolutionContext
+from dagster.components import Component, ComponentLoadContext
 from dagster.components.resolved.base import Resolvable
 from dagster.components.resolved.core_models import OpSpec, ResolvedAssetSpec
 from dagster.components.resolved.model import Model, Resolver
 
 from dag_tools.components.databricks_task.pipes import PIPES_TASKS
 from dag_tools.components.databricks_task.runner import run_task, run_task_with_pipes
-from dag_tools.utils.env import ExpandedEnvVar
-from dag_tools.utils.yaml_values import Settings, as_written as _as_written
+from dag_tools.utils.settings import Settings, as_written, env_refs, read_env_ref
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
 
-_ENV_REF_KEYS = frozenset({"env", "prefix", "postfix"})
 _CLUSTER_KEYS = frozenset({"existing_cluster_id", "new_cluster"})
 _CLUSTER_TASKS = (*PIPES_TASKS, "spark_jar_task")
 _MAX_KINDS = 3
@@ -31,7 +28,7 @@ PIPES_LIBRARY: Dict[str, Any] = {"pypi": {"package": "dagster-pipes"}}
 
 Libraries = Annotated[
     Optional[List[Dict[str, Any]]],
-    Resolver(_as_written, model_field_type=Optional[List[Dict[str, Any]]]),
+    Resolver(as_written, model_field_type=Optional[List[Dict[str, Any]]]),
 ]
 
 
@@ -108,7 +105,8 @@ class DatabricksTaskComponent(Component, Resolvable, Model):
         """Built by the run that uses it, so nothing is contacted when the location loads."""
         from databricks.sdk import WorkspaceClient
 
-        return WorkspaceClient(**{k: _late(f"workspace.{k}", v) for k, v in self.workspace.items()})
+        # An unset variable is an error: without it the SDK would try some other login.
+        return WorkspaceClient(**{k: read_env_ref(f"workspace.{k}", v) for k, v in self.workspace.items()})
 
     def task_body(self, task: DatabricksTask) -> Dict[str, Any]:
         """The task as the Jobs API takes it, without what Pipes adds."""
@@ -198,7 +196,7 @@ def build_databricks_defs(attributes: Mapping[str, Any]) -> dg.Definitions:
     An ``EnvVar`` in ``workspace`` is read when a run starts; anywhere else, now.
     """
     attrs = {
-        key: _env_refs(value) if key == "workspace" else _early(key, value)
+        key: env_refs(value) if key == "workspace" else _early(key, value)
         for key, value in attributes.items()
         if value is not None or key == "pipes_root"  # null means something there
     }
@@ -217,35 +215,13 @@ def _widget(value: Any) -> str:
     return str(value).lower() if isinstance(value, bool) else str(value)
 
 
-def _env_refs(value: Any) -> Any:
-    """``EnvVar`` as ``{env: NAME}``: it is a ``str`` of the name, and would pass for a value."""
-    if isinstance(value, dg.EnvVar):
-        ref = {"env": value.env_var_name}
-        if isinstance(value, ExpandedEnvVar):
-            ref.update(prefix=value.prefix, postfix=value.postfix)
-        return ref
-    if isinstance(value, Mapping):
-        return {k: _env_refs(v) for k, v in value.items()}
-    return value
-
-
 def _early(where: str, value: Any) -> Any:
     if isinstance(value, dg.EnvVar):
-        return _late(where, _env_refs(value))
+        return read_env_ref(where, env_refs(value))
     if isinstance(value, Mapping):
         return {k: _early(f"{where}.{k}", v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_early(f"{where}[{i}]", v) for i, v in enumerate(value)]
-    return value
-
-
-def _late(where: str, value: Any) -> Any:
-    """An unset variable is an error: without it the SDK would try some other login."""
-    if isinstance(value, Mapping) and "env" in value and set(value) <= _ENV_REF_KEYS:
-        raw = os.getenv(str(value["env"]))
-        if raw is None:
-            raise ValueError(f"{where}: environment variable {value['env']} is not set")
-        return f"{value.get('prefix', '')}{raw}{value.get('postfix', '')}"
     return value
 
 

@@ -17,9 +17,13 @@ it back are named.
 - **`ConnectionsComponent`: a server login declared once, resources built from it in YAML.** `connections` holds
   named settings; `resources` builds IO managers (`sql`, `arrow`, `delta`, or any dotted-path resource class)
   from them, and `{env: NAME}` is read when a run uses the resource, not at load. New export
-  `dag_tools.ConnectionsComponent`; new `dag_tools/utils/yaml_values.py` (`as_written`, `Settings`), moved out of the
-  Databricks component with its behaviour unchanged. No existing signature, export or default changes.
-
+  `dag_tools.ConnectionsComponent`; it reads its settings with `as_written` from `dag_tools/utils/settings.py`,
+  shared with the Databricks and dbt components. No existing signature, export or default changes.
+- **`CustomDbtProjectComponent.profile_env`: the variables `profiles.yml` reads with `env_var()`.** A
+  mapping of name to value, where `{env: NAME}` takes the value from another variable. They are set
+  before dbt parses the project and before it runs, so a connection can be given in the component's
+  YAML. An unset `{env: NAME}` fails the run and not the load. New optional field, nothing set when it
+  is left out; no existing signature, export or default changes.
 - **`program_b_versions`: a synthetic demo dataset whose amounts carry a version.** Registered beside
   `ev_fixture` when `DAG_TOOLS_DEMO_MODE` is on, so a reader that compares versions has rows to read.
   The release does not materialize it and nobody is granted it. The steps that publish it are in
