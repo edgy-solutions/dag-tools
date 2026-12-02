@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 import dagster as dg
 
-from dag_tools.asset_wrappers.dlt_assets_factory import config_to_credentials
+from dag_tools.asset_wrappers.dlt_assets_factory import config_to_credentials, driver_name
 from dag_tools.components.dlt_pipeline.connections import (
     resolve_destination_io_manager,
     resolve_source_connection,
@@ -72,7 +72,11 @@ def resolve_upstream(
             f"its pipelines are {sorted(other.pipelines)}"
         )
     destination, _ = resolve_destination_io_manager(other.dest_config, other.pipelines, context)
-    driver = destination.get("drivername")
+    # A written-out destination may spell the driver `protocol` or `resource`, as the
+    # factory accepts; the login below and the refusal read it as `drivername`.
+    driver = driver_name(destination)
+    if driver:
+        destination = {**destination, "drivername": driver}
     if driver in _UNSUPPORTED_DRIVERS:
         raise ValueError(
             f"{where}: the upstream writes to {driver!r}, which is not read this way: "

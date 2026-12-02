@@ -220,7 +220,7 @@ def test_an_unknown_pipeline_is_refused_by_name(tmp_path: Path) -> None:
     _refused(_curate(upstream={**UP, "pipeline": "nope"}), tmp_path, r"no pipeline 'nope'.*\['orders_p'\]")
 
 
-def _written_out(tmp_path: Path) -> DltPipelineComponent:
+def _written_out(tmp_path: Path, driver_key: str = "drivername") -> DltPipelineComponent:
     """The sqlite-reading upstream with its destination written out, not read from an IO manager."""
     db = tmp_path / "s.db"
     with sqlite3.connect(db) as con:
@@ -229,7 +229,7 @@ def _written_out(tmp_path: Path) -> DltPipelineComponent:
         source_config={"drivername": "sqlite", "credentials": f"sqlite:///{db.as_posix()}",
                        "database": "main", "schema": "main"},
         dest_config={
-            "drivername": "postgresql", "host": {"env": "T_PG_HOST"}, "port": 5432,
+            driver_key: "postgresql", "host": {"env": "T_PG_HOST"}, "port": 5432,
             "database": "warehouse", "username": {"env": "T_PG_USER"},
             "password": {"env": "T_PG_PASSWORD"},
         },
@@ -252,11 +252,15 @@ def _downstream_sees(
     return {"keys": _keys(upstream), "call": seen[-1]}
 
 
+@pytest.mark.parametrize("driver_key", ["drivername", "protocol", "resource"])
 def test_a_written_out_destination_gives_the_keys_and_login_the_io_manager_gives(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg_env: None
+    driver_key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pg_env: None
 ) -> None:
+    # `protocol` and `resource` are the factory's other spellings of the driver; the
+    # downstream login carries it as `drivername` whichever one the upstream wrote.
     via_io = _downstream_sees(_sqlite_ingest(tmp_path, ["orders"], None), tmp_path, monkeypatch)
-    written = _downstream_sees(_written_out(tmp_path), tmp_path, monkeypatch)
+    written = _downstream_sees(_written_out(tmp_path, driver_key), tmp_path, monkeypatch)
+    assert written["call"]["source_config"]["drivername"] == "postgresql"
     assert written["keys"] == via_io["keys"]
     assert written["call"]["sources"] == via_io["call"]["sources"] == via_io["keys"]
     assert written["call"]["source_config"] == via_io["call"]["source_config"]
@@ -313,10 +317,11 @@ def test_a_clickhouse_destination_is_refused_with_its_reason(tmp_path: Path) -> 
     _refused(_curate(), tmp_path, r"'clickhouse'.*`<schema>___<table>`", _world(_ingest(io="clickhouse_io_manager")))
 
 
-def test_a_snowflake_destination_is_refused_with_its_reason(tmp_path: Path) -> None:
+@pytest.mark.parametrize("driver_key", ["drivername", "protocol"])
+def test_a_snowflake_destination_is_refused_with_its_reason(driver_key: str, tmp_path: Path) -> None:
     flake = DltPipelineComponent(
         source_config={"drivername": "sqlite"},
-        dest_config={"drivername": "snowflake", "database": "w"},
+        dest_config={driver_key: "snowflake", "database": "w"},
         pipelines={"orders_p": {"sources": ["orders"]}},
     )
     _refused(_curate(), tmp_path, r"'snowflake'.*`<database>__<schema>__<table>`", _world(flake))
