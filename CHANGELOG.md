@@ -14,6 +14,14 @@ it back are named.
 
 ### Added
 
+- **dlt reads its source login and its destination from `ConnectionsComponent`.** New optional keys
+  `source_config.connection` and `dest_config.io_manager` (each `{component: <path under defs>, name: <name>}`,
+  Dagster 1.11+) on `DltPipelineComponent`: dlt writes where the named SQL IO manager reads, and that IO manager's
+  `schema` and key become each pipeline's `dest_schema` and `io_manager_key`. New SQL IO manager resolver name
+  `dlt` (`get_source_fn: dlt`, `schema.table` from the last two key segments), still replaceable with
+  `set_source_fn_for_asset_class("dlt", ...)`. New `ConnectionsComponent` methods `connection_config` and
+  `resource_config` (`{env: NAME}` kept as written). `dagtools dlt` refuses the two keys by name. New dev
+  dependency `pgserver`. No existing signature, export or default changes.
 - **`ConnectionsComponent`: a server login declared once, resources built from it in YAML.** `connections` holds
   named settings; `resources` builds IO managers (`sql`, `arrow`, `delta`, or any dotted-path resource class)
   from them, and `{env: NAME}` is read when a run uses the resource, not at load. New export

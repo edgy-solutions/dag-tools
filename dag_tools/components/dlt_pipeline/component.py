@@ -15,6 +15,7 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
+from .connections import resolve_destination_io_manager, resolve_source_connection
 from .row_count_check import build_row_count_checks
 from .schedule import build_pipeline_schedule
 
@@ -75,10 +76,16 @@ class DltPipelineComponent(Component, Resolvable, Model):
             "jobs": [], "schedules": [], "sensors": [], "asset_checks": [],
         }
         claimed: Dict[Tuple[str, str], Tuple[str, str]] = {}
-        kind = resolve_source_kind(self.source_config)
-        source_config = kind.localize(self.source_config, context.path)
+        # Both references read another file, so they are resolved here, before
+        # anything downstream looks at source_config or dest_config.
+        resolved_source = resolve_source_connection(self.source_config, context)
+        dest_config, pipelines = resolve_destination_io_manager(
+            self.dest_config, self.pipelines, context
+        )
+        kind = resolve_source_kind(resolved_source)
+        source_config = kind.localize(resolved_source, context.path)
 
-        for pipeline_key, pipeline_attrs in self.pipelines.items():
+        for pipeline_key, pipeline_attrs in pipelines.items():
             
             pipeline_attrs = dict(pipeline_attrs)
             sources = pipeline_attrs.pop("sources", [])
@@ -115,11 +122,11 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 pipeline_key, raw_row_filters, sources,
                 builds_sql_query=(
                     kind is LEGACY
-                    and self.source_config.get("drivername") != "filesystem"
+                    and resolved_source.get("drivername") != "filesystem"
                 ),
                 source_description=(
-                    f"type {self.source_config.get('type')!r}, "
-                    f"driver {self.source_config.get('drivername')!r}"
+                    f"type {resolved_source.get('type')!r}, "
+                    f"driver {resolved_source.get('drivername')!r}"
                 ),
             )
 
@@ -131,7 +138,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
             assets = create_dlt_assets(
                 sources=sources,
                 source_config=source_config,
-                dest_config=self.dest_config,
+                dest_config=dest_config,
                 config=pydantic_config,
                 staging_config=self.staging_config,
                 query_callback=query_callback,
