@@ -316,3 +316,50 @@ def test_the_real_tree_loads_it_and_dbt_parses_what_it_set(
             (assets,) = [a for a in built.assets or [] if isinstance(a, dg.AssetsDefinition)]
             assert [k.to_user_string() for k in assets.keys] == ["dbt/lake/marts/stg"]
             assert {assets.get_io_manager_key_for_asset_key(k) for k in assets.keys} == {"analytics_io_manager"}
+
+
+# 8. profile_env_placeholder ------------------------------------------------------------------
+
+def connections_with(**settings: str) -> ConnectionsComponent:
+    text = CONNECTIONS
+    for key, value in settings.items():
+        text = text.replace(f"{key}: lake" if key == "database" else f"{key}: marts", f"{key}: {value}")
+    return ConnectionsComponent.resolve_from_yaml(text)
+
+
+def test_a_placeholder_fills_an_unset_connection_login_setting(project_dir: Path) -> None:
+    del os.environ["PROJ_SECRET"]
+    load(project_dir, connection=CONN, profile_env_prefix="DBT_PROJ", prepare_if_dev=False,
+         profile_env_placeholder="unset")
+    assert os.environ["DBT_PROJ_PASSWORD"] == "unset"
+    assert os.environ["DBT_PROJ_HOST"] == "warehouse"
+
+
+def test_an_unset_connection_database_is_refused_at_load(project_dir: Path) -> None:
+    with pytest.raises(ValueError, match=r"connection\.DBT_PROJ_DATABASE: .*PROJ_DB is not set"):
+        load(project_dir, loaded=connections_with(database="{env: PROJ_DB}"), connection=CONN,
+             profile_env_prefix="DBT_PROJ_", prepare_if_dev=False, profile_env_placeholder="unset")
+
+
+def test_an_unset_io_manager_schema_is_refused_at_load(project_dir: Path) -> None:
+    with pytest.raises(ValueError, match=r"io_manager\.DBT_PROJ_SCHEMA: .*PROJ_SCHEMA is not set"):
+        load(project_dir, loaded=connections_with(schema="{env: PROJ_SCHEMA}"), io_manager=IO,
+             profile_env_prefix="DBT_PROJ", prepare_if_dev=False, profile_env_placeholder="unset")
+
+
+def test_a_set_connection_database_is_fine_with_the_placeholder(project_dir: Path) -> None:
+    os.environ["PROJ_DB"] = "lake2"
+    load(project_dir, loaded=connections_with(database="{env: PROJ_DB}"), connection=CONN,
+         profile_env_prefix="DBT_PROJ", prepare_if_dev=False, profile_env_placeholder="unset")
+    assert os.environ["DBT_PROJ_DATABASE"] == "lake2"
+
+
+def test_an_unset_database_without_the_placeholder_is_skipped_as_before(project_dir: Path) -> None:
+    load(project_dir, loaded=connections_with(database="{env: PROJ_DB}"), connection=CONN,
+         profile_env_prefix="DBT_PROJ", prepare_if_dev=False)
+    assert "DBT_PROJ_DATABASE" not in os.environ
+
+
+def test_a_misspelt_placeholder_attribute_is_refused(project_dir: Path) -> None:
+    with pytest.raises(Exception, match="profile_env_placeholdr"):
+        load(project_dir, profile_env_placeholdr="unset")

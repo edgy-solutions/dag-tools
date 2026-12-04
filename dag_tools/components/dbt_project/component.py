@@ -72,6 +72,18 @@ class CustomDbtProjectComponent(DbtProjectComponent):
             "the component, for dbt to inherit."
         ))
     ] = None
+    profile_env_placeholder: Annotated[
+        Optional[str],
+        Resolver.default(description=(
+            "While loading (e.g. `prepare-and-package` in an image build without secrets), an "
+            "`{env: NAME}` whose NAME is unset sets its variable to this text so `dbt parse` passes. "
+            "A run still refuses the unset NAME before dbt starts. A `database` or `schema` from "
+            "`connection`/`io_manager` is never given the placeholder (it is part of asset keys) and an "
+            "unset one is refused at load. Every `profile_env` entry gets it. It must not be empty: "
+            "dbt reads an empty value as missing. Write plain text such as `unset`: Dagster renders "
+            "YAML strings natively, so `None`, `true` or a number does not arrive as text."
+        ))
+    ] = None
 
     connection: Annotated[
         Optional[Dict[str, str]],
@@ -98,6 +110,11 @@ class CustomDbtProjectComponent(DbtProjectComponent):
 
     def __post_init__(self) -> None:
         _datahub.reference(self.datahub_config)  # refuse a bad shape before anything else
+        if self.profile_env_placeholder is not None and not self.profile_env_placeholder.strip():
+            raise ValueError(
+                "profile_env_placeholder is empty; dbt reads an empty value as missing, "
+                "so write some text, or leave it out"
+            )
         field = _connection.reference_field(self.connection, self.io_manager)
         if field is None and self.profile_env_prefix is not None:
             raise ValueError("profile_env_prefix is written but neither connection nor io_manager is")
@@ -162,12 +179,27 @@ class CustomDbtProjectComponent(DbtProjectComponent):
 
     def _set_profile_env(self, strict: bool = False) -> None:
         """Not every process runs dbt, so an unset reference only matters to one that does."""
+        placeholder = self.profile_env_placeholder
+        prefix = self.profile_env_prefix or ""
+        head = prefix[:-1] if prefix.endswith("_") else prefix
+        keyed = {f"{head}_DATABASE", f"{head}_SCHEMA"}
         for label, entries in (
             (self._reference_field, getattr(self, "_derived_env", None)),
             ("profile_env", self.profile_env),
         ):
             for name, value in (entries or {}).items():
-                if value is None or (not strict and is_env_ref(value) and value["env"] not in os.environ):
+                if value is None:
+                    continue
+                if not strict and is_env_ref(value) and value["env"] not in os.environ:
+                    if placeholder is None:
+                        continue
+                    if label != "profile_env" and name in keyed:
+                        raise ValueError(
+                            f"{label}.{name}: environment variable {value['env']} is not set; a database "
+                            f"or schema is part of the asset keys, so profile_env_placeholder does not "
+                            f"stand in for it - set it for the build"
+                        )
+                    os.environ.setdefault(name, placeholder)
                     continue
                 os.environ[name] = str(read_env_ref(f"{label}.{name}", value))
 

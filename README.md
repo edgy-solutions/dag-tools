@@ -236,6 +236,9 @@ attributes:
   profile_env:
     DBT_SHOP_HOST: "warehouse.internal"
     DBT_SHOP_PASSWORD: {env: WAREHOUSE_PASSWORD}
+  # Optional: non-empty text for an unset {env:} while loading (an image build without secrets).
+  # A run still refuses the unset name; an unset connection database or schema is refused.
+  profile_env_placeholder: unset
 ```
 
 DataHub's server and token can be written once, as a connection in a `ConnectionsComponent` (section 22), and referenced from this component and from `DatahubLineageComponent` (Dagster 1.11+):

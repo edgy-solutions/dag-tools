@@ -12,6 +12,15 @@ it back are named.
 
 ## Unreleased
 
+### Added
+
+- `profile_env_placeholder` on `CustomDbtProjectComponent`: text that stands in, while the component loads (for
+  example `dagster-dbt project prepare-and-package` in an image build without secrets), for an `{env: NAME}` whose
+  NAME is unset, so `dbt parse` passes. A run still refuses the unset NAME. An unset `database` or `schema` from
+  `connection`/`io_manager` is refused at load. An empty value is refused. Write plain text such as `unset`: Dagster
+  renders YAML strings natively, so `None` would arrive as no placeholder. One new optional attribute, default unset
+  (behaviour unchanged); no existing signature, export or default changed.
+
 ### Fixed
 
 - The `broker` extra bounds `opentelemetry-api<1.46`. opentelemetry-api 1.46.0 (released 2026-12-04) breaks
