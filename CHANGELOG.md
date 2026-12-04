@@ -10,6 +10,15 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Fixed
+
+- The `broker` extra bounds `opentelemetry-api<1.46`. opentelemetry-api 1.46.0 (released 2026-12-04) breaks
+  fastapi 0.165.1, which calls its `_logs.get_logger` with positional arguments: every request to the broker or
+  the gateway failed with a `TypeError`. A fresh install resolved the pair; the bound picks 1.45.x. One new upper
+  bound in `broker` (and so `all`); no signature, export or default changed.
+
 ## 0.23.0 — 2026-12-04
 
 **Three things to know before upgrading.**
