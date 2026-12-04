@@ -152,6 +152,21 @@ orchestrator = [
     "duckdb>=1.1,<3",
 ]
 
+# dbt adapters beyond dbt-postgres, one opt-in extra each. `orchestrator`
+# carries only dbt-postgres; a dbt project on another warehouse installs its
+# adapter, e.g. `edgy-dag-tools[orchestrator,dbt-snowflake]`.
+#
+# Separate extras, and NOT in `all`, for two reasons. Each adapter pins its
+# own dbt-core range, and dbt-sqlserver often trails the others, so an
+# install carrying all of them would resolve against the slowest. And CI
+# installs `.[all]`, so an adapter in `all` would hold every test job to
+# that resolve. The dbt-extras workflow installs the four together with
+# `orchestrator` on a dependency-file change and weekly.
+dbt-snowflake = ["dbt-snowflake>=1.8,<2"]
+dbt-databricks = ["dbt-databricks>=1.8,<2"]
+dbt-clickhouse = ["dbt-clickhouse>=1.8,<2"]
+dbt-sqlserver = ["dbt-sqlserver>=1.8,<2"]
+
 # DataHub catalog registration. Required by
 # dag_tools.components.datahub_lineage — the global ASSET_MATERIALIZATION
 # sensor is built from this plugin's make_datahub_sensor, so without it

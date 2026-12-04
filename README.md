@@ -260,6 +260,8 @@ Every key, and every upstream of one, goes through `AssetNormalizationRegistry`:
 
 A hand-written `Definitions` can call `build_dbt_defs(attributes, base_dir)` from `dag_tools.components.dbt_project` with the same attributes as a mapping. Run `dbt parse` when the image is built: outside `dagster dev` the manifest has to exist.
 
+A dbt project on Snowflake, Databricks, ClickHouse or SQL Server needs its adapter, which is an opt-in extra: `edgy-dag-tools[orchestrator,dbt-snowflake]` (also `dbt-databricks`, `dbt-clickhouse`, `dbt-sqlserver`). `orchestrator` carries only `dbt-postgres`, and none of the four is in `all`.
+
 ### 3. Datahub Global Lineage Tracking
 To enable instance-wide asset materialization tracking for DataHub, downstream projects should define the `DatahubLineageComponent` in their `components/` directory (e.g. `components/datahub_lineage/component.yaml`):
 

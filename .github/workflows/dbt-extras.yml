@@ -1,0 +1,61 @@
+name: dbt adapter extras
+
+# Installs the four opt-in dbt adapter extras together with `orchestrator`
+# and checks they resolve and import. They are not in `all`, so the Tests
+# workflow never installs them. Runs on a dependency-file change and weekly
+# (an adapter release can break the combined resolve with no change here).
+# No credentials, no network beyond the install.
+
+on:
+  push:
+    branches: [master, main]
+    paths: [pyproject.toml, uv.lock, .github/workflows/dbt-extras.yml]
+  pull_request:
+    branches: [master, main]
+    paths: [pyproject.toml, uv.lock, .github/workflows/dbt-extras.yml]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: dbt-extras-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dbt-extras:
+    name: dbt adapters resolve together
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      # pyodbc (a base dependency, and dbt-sqlserver's driver) builds against
+      # unixodbc headers, which the runner image does not ship.
+      - name: Install system build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev
+
+      - name: Create venv
+        run: uv venv --python 3.12
+
+      - name: Install orchestrator and the four adapters
+        run: uv pip install -e ".[orchestrator,dbt-snowflake,dbt-databricks,dbt-clickhouse,dbt-sqlserver]"
+
+      - name: Dependency check
+        run: uv pip check
+
+      - name: Import each adapter plugin
+        run: |
+          .venv/bin/python - <<'PY'
+          import importlib
+          for m in ("postgres", "snowflake", "databricks", "clickhouse", "sqlserver"):
+              importlib.import_module(f"dbt.adapters.{m}")
+              print("imported dbt.adapters." + m)
+          PY
+
+      - name: Show dbt and resolved versions
+        run: |
+          .venv/bin/dbt --version
+          uv pip list 2>/dev/null | grep -iE '^(dbt-core|dbt-postgres|dbt-snowflake|dbt-databricks|dbt-clickhouse|dbt-sqlserver) '
