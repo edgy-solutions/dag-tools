@@ -188,3 +188,35 @@ def test_an_asset_key_built_by_two_components_is_refused_naming_both_paths(proje
         project_defs.defs()
     text = str(caught.value)
     assert "curate" in text and "ingest" in text and "both build the asset" in text
+
+
+# D. job and schedule names across files ---------------------------------------------------
+
+SCHEDULE = "dag_tools.components.schedule.ScheduleComponent"
+
+
+def _schedule_file(project: Project, folder: str, name: str, key: str) -> None:
+    project.add(folder, SCHEDULE, {
+        "timezone": "UTC",
+        "schedules": [{"name": name, "cron": "0 2 * * *", "select": {"keys": [key]}}],
+    })
+
+
+@needs_1_11
+def test_a_job_name_in_two_schedule_files_is_refused_naming_both(project: Project) -> None:
+    _schedule_file(project, "early", "daily_refresh", "src/orders/lines")
+    _schedule_file(project, "late", "daily_refresh", "src/orders/headers")
+    with pytest.raises(ValueError) as caught:
+        project_defs.defs()
+    text = str(caught.value)
+    assert "early" in text and "late" in text and "both define the job 'daily_refresh'" in text
+
+
+@needs_1_11
+def test_a_schedule_job_named_like_a_dlt_pipelines_job_is_refused(project: Project) -> None:
+    project.dlt("ingest", {"first": {"name": "alpha", "sources": ["widgets"], "schedule": {"cron": "*/15 * * * *"}}})
+    _schedule_file(project, "sched", "alpha_job", "raw/widgets")
+    with pytest.raises(ValueError) as caught:
+        project_defs.defs()
+    text = str(caught.value)
+    assert "ingest" in text and "sched" in text and "'alpha_job'" in text
