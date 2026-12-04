@@ -230,6 +230,12 @@ broker = [
     # hypercorn. Install with `pip install "dag-tools[broker]"` from a
     # user-deployment that wants to participate in the mesh.
     "fastapi>=0.110",
+    # fastapi 0.165.1 depends on opentelemetry-api and calls
+    # `_logs.get_logger(name, version, provider, schema_url=...)`;
+    # opentelemetry-api 1.46.0 (2026-12-04) takes one positional
+    # argument there, so every request fails with a TypeError.
+    # Lift the bound once a fastapi or opentelemetry release fixes it.
+    "opentelemetry-api<1.46",
     "hypercorn>=0.16",
     "pydantic>=2.0.0",
     "httpx>=0.28.1",
