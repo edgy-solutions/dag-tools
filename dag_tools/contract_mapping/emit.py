@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
+from dag_tools.contract_mapping.mapping import ordering_literal_kind
 from dag_tools.contract_mapping.normalize import (
     LSTRIP_ZEROS_PATTERN,
     apply_ops,
@@ -374,6 +375,42 @@ def apply_to_rows(
     ]
 
 
+_ORDER_OPS = ("<", "<=", ">", ">=")
+
+
+def _ordering_operand(value: Any, literal: Any, where: str) -> Any:
+    """`literal` parsed to the type of `value`, or refuse naming both types.
+
+    An int against an int; a date against a date; a datetime against a
+    datetime, or against a date (compared with that date at midnight, which
+    is what a warehouse does with a date literal). Anything else, a bool, a
+    date against a datetime literal, a text value, raises: never coerced.
+    """
+    kind = ordering_literal_kind(literal, where)
+    if kind == "int":
+        if isinstance(value, int) and not isinstance(value, bool):
+            return literal
+    elif isinstance(value, datetime):
+        if kind == "datetime":
+            parsed = datetime.fromisoformat(literal)
+        else:
+            parsed = datetime.combine(date.fromisoformat(literal), time.min)
+        if (parsed.tzinfo is None) != (value.tzinfo is None):
+            raise RenderError(
+                f"{where}: a {'timezone-aware' if value.tzinfo else 'naive'} "
+                f"datetime value cannot be ordered against the "
+                f"{'naive' if value.tzinfo else 'timezone-aware'} literal "
+                f"{literal!r}"
+            )
+        return parsed
+    elif isinstance(value, date) and kind == "date":
+        return date.fromisoformat(literal)
+    raise RenderError(
+        f"{where}: cannot order a value of type {type(value).__name__} against "
+        f"the {kind} literal {literal!r}; the types must match"
+    )
+
+
 def _filter_holds(flt: PlannedFilter, row: Dict[str, Any]) -> bool:
     """One `where` predicate over one source row; mirrors `_sql_predicate`.
 
@@ -396,6 +433,18 @@ def _filter_holds(flt: PlannedFilter, row: Dict[str, Any]) -> bool:
         return _literal_equal(value, flt.value)
     if flt.op == "!=":
         return not _literal_equal(value, flt.value)
+    if flt.op in _ORDER_OPS or flt.op == "between":
+        where = f"where filter on {flt.column!r} (op {flt.op!r})"
+        literals = [flt.value] if flt.op in _ORDER_OPS else list(flt.values or [])
+        operands = [_ordering_operand(value, lit, where) for lit in literals]
+        if flt.op == "between":
+            return operands[0] <= value <= operands[1]
+        return {
+            "<": value < operands[0],
+            "<=": value <= operands[0],
+            ">": value > operands[0],
+            ">=": value >= operands[0],
+        }[flt.op]
     member = any(_literal_equal(value, literal) for literal in flt.values or [])
     return member if flt.op == "in" else not member
 
@@ -736,6 +785,13 @@ def _sql_predicate(flt: PlannedFilter) -> str:
         return f"{column} is null"
     if flt.op == "not_null":
         return f"{column} is not null"
+    if flt.op in _ORDER_OPS:
+        # A null compares unknown, which `where` drops: the same as the row
+        # route's "a None value fails the filter".
+        return f"{column} {flt.op} {_sql_literal(flt.value)}"
+    if flt.op == "between":
+        low, high = flt.values or [None, None]
+        return f"{column} between {_sql_literal(low)} and {_sql_literal(high)}"
     raise RenderError(f"no SQL rendering for where operator {flt.op!r}")
 
 
