@@ -117,7 +117,18 @@ There are **three** ways to size a pipeline's k8s resources, all landing on the 
 
 **Per-pipeline `schedule`.** A pipeline may carry `schedule: {cron: "0 * * * *", enabled: false, timezone: "Europe/Berlin"}` (`cron` required; `enabled` defaults to `false`; `timezone` is passed through only when set; any other key fails the load). The component then emits `<pipeline name>_job` and `<pipeline name>_schedule`. The schedule is created **STOPPED** unless `enabled: true`, and its job selects **explicit asset keys** (exactly that pipeline's assets, never `AssetSelection.all()`). A tick is skipped while a run of the job is still queued or in progress. A `schedule` on a pipeline that produced no assets fails the load. It is built in Python, so it works on the Dagster 1.10.19 floor with no `post_processing`.
 
-**Filtering rows, and a Python callback when you need one.** Prefer `row_filters`: it is structured YAML (`=`, `!=`, `in`, `not_in`, `is_null`, `not_null`), values are bound as query parameters, and a mistyped column fails the run rather than extracting everything. When a filter `row_filters` cannot express is needed, name a Python function as the pipeline's dlt `query_adapter_callback`:
+**Filtering rows: `row_filters` first, a Python callback when it cannot say it.** `row_filters` is structured YAML, a list of filters per table, and the usual use is a date window:
+
+```yaml
+pipelines:
+  recent_orders:
+    sources: [orders]
+    row_filters:
+      orders:
+        - {column: event_date, op: between, values: [{relative: today, days: -14}, {relative: today}]}
+```
+
+The operators are `=`, `!=`, `in`, `not_in`, `is_null`, `not_null`, the comparisons `<`, `<=`, `>`, `>=` (one `value`) and `between` (`values: [low, high]`, inclusive at both ends). A comparison takes an integer or an ISO-8601 date or datetime string (`"2024-01-01"`); plain text ordering is refused, because SQL orders text by collation and Python by code point. A relative date, `{relative: today | now, days: N}` (`days` optional, default 0), may stand in for the value of a comparison or for both items of `between`. It is evaluated by the database, on the database server's clock and time zone, never on the worker. `today` is the date and `now` the moment, so on a timestamp column `>= {relative: today, days: -14}` means from midnight fourteen days ago by the server's clock. Supported on PostgreSQL, SQL Server, Snowflake, ClickHouse, Oracle and DB2; any other database is refused when the query is built. Values are bound as query parameters, and a mistyped column fails the run before any table loads rather than extracting everything. A contract mapping's `where` takes the same operators with literal values only; a relative date there is refused, because a mapping also runs row by row in Python. When a filter `row_filters` cannot express is needed, name a Python function as the pipeline's dlt `query_adapter_callback`:
 
 ```yaml
 pipelines:

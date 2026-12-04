@@ -22,6 +22,7 @@ not written -- never a test that passes without checking anything.
 """
 from __future__ import annotations
 
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
 
@@ -47,11 +48,18 @@ TRANSFORMS: Dict[str, Dict[str, Any]] = {
 }
 
 
-#: The six row-filter operators. One grammar for a mapping's `where` and the
-#: dlt component's `row_filters`, which calls `validate_where` below.
-WHERE_OPS = ("=", "!=", "in", "not_in", "is_null", "not_null")
+#: The row-filter operators: the six equality / membership / null ones, the
+#: four ordering comparisons and `between`. One grammar for a mapping's
+#: `where` and the dlt component's `row_filters`, which calls `validate_where`
+#: below.
+WHERE_OPS = (
+    "=", "!=", "in", "not_in", "is_null", "not_null",
+    "<", "<=", ">", ">=", "between",
+)
 _WHERE_SCALAR = ("=", "!=")
 _WHERE_LIST = ("in", "not_in")
+_WHERE_ORDER = ("<", "<=", ">", ">=")
+_RELATIVE_KINDS = ("today", "now")
 
 
 def _check_literals(literals: List[Any], who: str, many: bool) -> None:
@@ -84,7 +92,55 @@ def _check_literals(literals: List[Any], who: str, many: bool) -> None:
         )
 
 
-def validate_where(flt: Dict[str, Any]) -> None:
+def ordering_literal_kind(value: Any, who: str) -> str:
+    """`"int"`, `"date"` or `"datetime"` for an ordering literal, else refuse.
+
+    An integer (not a bool) or an ISO-8601 date / datetime string. Plain text
+    is refused: SQL orders text by collation (case-insensitive on SQL Server)
+    and Python by code point, so the routes would disagree.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(
+            f"{who} takes an integer or an ISO-8601 date or datetime string, "
+            f"got {value!r}"
+        )
+    if isinstance(value, int):
+        return "int"
+    try:
+        date.fromisoformat(value)
+        return "date"
+    except ValueError:
+        pass
+    try:
+        datetime.fromisoformat(value)
+        return "datetime"
+    except ValueError:
+        raise ValueError(
+            f"{who} got the text {value!r}, which is not an ISO-8601 date or "
+            "datetime. Plain text ordering is not allowed: SQL orders text by "
+            "collation (case-insensitive on SQL Server) and Python by code "
+            "point, so the two routes would disagree"
+        ) from None
+
+
+def _check_relative(value: Dict[str, Any], who: str) -> None:
+    unknown = sorted(set(value) - {"relative", "days"})
+    if unknown:
+        raise ValueError(
+            f"{who}: a relative date takes only `relative` and `days`, "
+            f"got the key(s) {unknown}"
+        )
+    if value.get("relative") not in _RELATIVE_KINDS:
+        raise ValueError(
+            f"{who}: `relative` must be one of {', '.join(_RELATIVE_KINDS)}, "
+            f"got {value.get('relative')!r}"
+        )
+    days = value.get("days", 0)
+    if isinstance(days, bool) or not isinstance(days, int):
+        raise ValueError(f"{who}: `days` must be an integer, got {days!r}")
+
+
+def validate_where(flt: Dict[str, Any], allow_relative: bool = False) -> None:
     """Refuse a malformed row filter; the one validator both halves call.
 
     `flt` is one filter as written: only the keys the author wrote, so a
@@ -93,6 +149,12 @@ def validate_where(flt: Dict[str, Any]) -> None:
     `values` it takes and that the other is absent, and the literals. It
     does not check the column against a schema: that is the caller's, since
     only the caller knows where the schema comes from.
+
+    `<`, `<=`, `>`, `>=` take `value`; `between` takes `values`, exactly two,
+    inclusive. Their literals are an integer or an ISO-8601 date / datetime
+    string. `allow_relative` admits `{relative: today | now, days: N}` in
+    their place; only the dlt component's `row_filters` sets it, because a
+    relative date needs a clock and a mapping's `where` also runs in Python.
     """
     column = flt.get("column")
     op = flt.get("op")
@@ -104,6 +166,22 @@ def validate_where(flt: Dict[str, Any]) -> None:
             f"{who}: unknown operator; the operators are {', '.join(WHERE_OPS)}"
         )
     has_value, has_values = "value" in flt, "values" in flt
+    written = [flt.get("value")]
+    if isinstance(flt.get("values"), list):
+        written += flt["values"]
+    relatives = [v for v in written if isinstance(v, dict)]
+    if relatives and not allow_relative:
+        raise ValueError(
+            f"{who}: a relative date needs a clock, and a contract mapping's "
+            "`where` also runs row by row in Python, which would read the "
+            "worker's clock instead of the database's. Use a dlt pipeline's "
+            "`row_filters` for a relative date"
+        )
+    if relatives and op not in _WHERE_ORDER and op != "between":
+        raise ValueError(
+            f"{who}: a relative date is allowed only with "
+            f"{', '.join(_WHERE_ORDER)} and between"
+        )
     if op in _WHERE_SCALAR:
         if not has_value or has_values:
             raise ValueError(f"{who} takes `value` and no `values`")
@@ -114,6 +192,35 @@ def validate_where(flt: Dict[str, Any]) -> None:
         if not isinstance(flt["values"], list) or not flt["values"]:
             raise ValueError(f"{who} has an empty `values` list; it needs a non-empty list")
         _check_literals(flt["values"], f"{who} values", True)
+    elif op in _WHERE_ORDER:
+        if not has_value or has_values:
+            raise ValueError(f"{who} takes `value` and no `values`")
+        if isinstance(flt["value"], dict):
+            _check_relative(flt["value"], f"{who} value")
+        else:
+            ordering_literal_kind(flt["value"], f"{who} value")
+    elif op == "between":
+        values = flt.get("values")
+        if not has_values or has_value or not isinstance(values, list) or len(values) != 2:
+            raise ValueError(
+                f"{who} takes `values` of exactly two items, [low, high], "
+                "and no `value`"
+            )
+        if all(isinstance(v, dict) for v in values):
+            for v in values:
+                _check_relative(v, f"{who} values")
+        elif any(isinstance(v, dict) for v in values):
+            raise ValueError(
+                f"{who}: a relative date cannot be paired with a literal; "
+                "write both ends relative or both literal"
+            )
+        else:
+            kinds = [ordering_literal_kind(v, f"{who} values") for v in values]
+            if (kinds[0] == "int") != (kinds[1] == "int"):
+                raise ValueError(
+                    f"{who} takes two integers or two ISO-8601 dates or "
+                    f"datetimes, got a mix in {values!r}"
+                )
     elif has_value or has_values:
         raise ValueError(f"{who} takes neither `value` nor `values`")
 

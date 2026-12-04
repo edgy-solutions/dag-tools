@@ -8,9 +8,21 @@ is structured data -- never a string this library interpolates. The two are
 not unified, do not import each other, and this one must not be widened to
 accept an expression string.
 
-Grammar: six operators, ``=``, ``!=``, ``in``, ``not_in``, ``is_null``,
-``not_null``. ``!=`` and ``not_in`` carry an explicit ``IS NOT NULL`` guard
-so the predicate reads the same here as in a mapping's ``where``.
+Grammar: the six operators ``=``, ``!=``, ``in``, ``not_in``, ``is_null``,
+``not_null``; the four comparisons ``<``, ``<=``, ``>``, ``>=`` (``value``);
+and ``between`` (``values: [low, high]``, inclusive). The comparison
+literals are an integer or an ISO-8601 date / datetime string, bound here as
+``date`` / ``datetime`` objects parsed at load; plain text ordering is refused
+because SQL orders text by collation and Python by code point. ``!=`` and
+``not_in`` carry an explicit ``IS NOT NULL`` guard so the predicate reads the
+same here as in a mapping's ``where``. No functions and no ``or``.
+
+One value exists here and not in a mapping: the relative date
+``{relative: today | now, days: N}`` (``days`` optional, default 0), allowed
+as the ``value`` of a comparison or as both items of ``between``. It is
+rendered on the DATABASE from the server's clock and time zone, never
+computed on the worker: ``RelativeDate`` below, with ``days`` a bound
+parameter. A dialect it does not know is refused when the query is compiled.
 
 Values are bound: the expression is built from ``table.c.<name>``, so
 SQLAlchemy emits bind parameters and nothing formats a literal into SQL
@@ -18,9 +30,13 @@ text. The identifier is resolved by lookup on the reflected table.
 
 An unknown column fails the RUN, not the load. Reflection needs a live
 connection, and a code location must not fail to load because a warehouse
-is down. Do not "improve" this into a load-time check. It must still never
-be silent: a filter matching no column would read as a correct extraction
-of an empty table.
+is down. Do not "improve" this into a load-time check, and no YAML key
+declares a table's full column set (``hints`` are partial overrides,
+``select_columns`` lists only retained columns). It must still never be
+silent: a filter matching no column would read as a correct extraction of an
+empty table. The check runs for EVERY filtered table on the first adapter
+call of a run, before any rows move, and again per table; a column is always
+``table.c[name]``, never text joined into SQL.
 
 One grammar, one validator. The operator set, the shape rules (which of
 ``value`` / ``values`` an operator takes) and the literal rules live in
@@ -37,15 +53,106 @@ coercion question the warehouse would answer.
 """
 import importlib
 import inspect
+import threading
+from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Literal, Optional
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict, model_validator
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.visitors import InternalTraversal
 
-from dag_tools.contract_mapping.mapping import validate_where
+from dag_tools.contract_mapping.mapping import (
+    WHERE_OPS,
+    ordering_literal_kind,
+    validate_where,
+)
 
-Op = Literal["=", "!=", "in", "not_in", "is_null", "not_null"]
-OPS = ("=", "!=", "in", "not_in", "is_null", "not_null")
+OPS = WHERE_OPS
+Op = Literal[WHERE_OPS]  # type: ignore[valid-type]  # derived from one place
+_ORDER_OPS = ("<", "<=", ">", ">=")
+RELATIVE_DIALECTS = (
+    "postgresql", "mssql", "snowflake", "clickhouse", "oracle", "ibm_db_sa", "db2",
+)
+
+
+class RelativeDate(ColumnElement):
+    """``today`` or ``now`` plus ``days``, evaluated by the database.
+
+    ``days`` is a bound parameter in the compiled SQL, never formatted into
+    the text. Each supported dialect has its own ``@compiles`` below; the
+    default one refuses, so nothing is guessed for a dialect not listed.
+    """
+
+    inherit_cache = True
+    _traverse_internals = [
+        ("kind", InternalTraversal.dp_string),
+        ("days", InternalTraversal.dp_clauseelement),
+    ]
+
+    def __init__(self, kind: str, days: int = 0) -> None:
+        self.kind = kind
+        self.days = sa.bindparam("days", days, type_=sa.Integer, unique=True)
+        self.type = sa.Date() if kind == "today" else sa.DateTime()
+
+
+@compiles(RelativeDate)
+def _relative_unsupported(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    raise sa.exc.CompileError(
+        f"a relative date is not supported on the {compiler.dialect.name!r} "
+        f"dialect; supported: {', '.join(RELATIVE_DIALECTS)}. Nothing is "
+        "guessed for another dialect: use query_callback"
+    )
+
+
+@compiles(RelativeDate, "postgresql")
+def _relative_postgresql(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    # CAST so a server-side-bound parameter is not an unknown-typed operand.
+    days = f"CAST({compiler.process(element.days, **kw)} AS INTEGER)"
+    if element.kind == "today":
+        return f"CURRENT_DATE + {days}"
+    return f"CURRENT_TIMESTAMP + {days} * INTERVAL '1 day'"
+
+
+@compiles(RelativeDate, "mssql")
+def _relative_mssql(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    days = compiler.process(element.days, **kw)
+    base = "CAST(GETDATE() AS DATE)" if element.kind == "today" else "GETDATE()"
+    return f"DATEADD(day, {days}, {base})"
+
+
+@compiles(RelativeDate, "snowflake")
+def _relative_snowflake(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    days = compiler.process(element.days, **kw)
+    base = "CURRENT_DATE()" if element.kind == "today" else "CURRENT_TIMESTAMP()"
+    return f"DATEADD(day, {days}, {base})"
+
+
+@compiles(RelativeDate, "clickhouse")
+def _relative_clickhouse(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    days = compiler.process(element.days, **kw)
+    base = "today()" if element.kind == "today" else "now()"
+    return f"addDays({base}, {days})"
+
+
+@compiles(RelativeDate, "oracle")
+def _relative_oracle(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    days = compiler.process(element.days, **kw)
+    base = "TRUNC(SYSDATE)" if element.kind == "today" else "SYSDATE"
+    return f"{base} + {days}"
+
+
+def _relative_db2(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    days = f"CAST({compiler.process(element.days, **kw)} AS INTEGER)"
+    base = "CURRENT DATE" if element.kind == "today" else "CURRENT TIMESTAMP"
+    return f"ADD_DAYS({base}, {days})"
+
+
+# DB2 under either name SQLAlchemy's dialect may report; ibm_db_sa is not a
+# dependency, the rule is simply registered under both names.
+compiles(RelativeDate, "ibm_db_sa")(_relative_db2)
+compiles(RelativeDate, "db2")(_relative_db2)
 
 
 class RowFilter(BaseModel):
@@ -61,8 +168,29 @@ class RowFilter(BaseModel):
         # Only the keys the author wrote: a present `value: null` is a
         # refusal on `=` and on `is_null`, an absent one is not.
         written = {k: getattr(self, k) for k in self.model_fields_set}
-        validate_where({**written, "column": self.column, "op": self.op})
+        validate_where(
+            {**written, "column": self.column, "op": self.op}, allow_relative=True
+        )
+        # Parse the ISO literals once, at load: they are bound as date /
+        # datetime objects, not text. A relative dict stays as written.
+        if self.op in _ORDER_OPS:
+            self.value = _bound(self.value)
+        elif self.op == "between":
+            self.values = [_bound(v) for v in self.values or []]
         return self
+
+
+def _bound(value: Any) -> Any:
+    if isinstance(value, str):
+        kind = ordering_literal_kind(value, "an ordering literal")
+        return date.fromisoformat(value) if kind == "date" else datetime.fromisoformat(value)
+    return value
+
+
+def _operand(value: Any) -> Any:
+    if isinstance(value, dict):
+        return RelativeDate(value["relative"], value.get("days", 0))
+    return value
 
 
 def parse_row_filters(
@@ -100,6 +228,17 @@ def predicate(column: Any, flt: RowFilter) -> Any:
         return sa.and_(column.isnot(None), column.notin_(flt.values))
     if op == "is_null":
         return column.is_(None)
+    if op == "<":
+        return column < _operand(flt.value)
+    if op == "<=":
+        return column <= _operand(flt.value)
+    if op == ">":
+        return column > _operand(flt.value)
+    if op == ">=":
+        return column >= _operand(flt.value)
+    if op == "between":
+        low, high = (_operand(v) for v in flt.values or [])
+        return column.between(low, high)
     return column.isnot(None)
 
 
@@ -120,7 +259,49 @@ def build_query_callback(
     if not filters:
         return None
 
+    # The callback is built once at load and reused by every run, and dlt
+    # gives the adapter no run boundary. A table name arriving a second time
+    # is one: dlt calls the adapter once per table per run. That re-arms the
+    # all-tables check, so a later run checks again.
+    state: Dict[str, Any] = {"seen": set(), "checked": False}
+    lock = threading.Lock()
+
+    def check_all(engine: Any, schema: Optional[str]) -> None:
+        # An early report only. Any reflection error (a missing table, a
+        # permission error, an object type the inspector cannot read) skips
+        # that table, or the whole check, and leaves the per-table check in
+        # the adapter to run as it always did. Only "column not in table"
+        # raises.
+        try:
+            inspector = sa.inspect(engine)
+        except Exception:
+            return
+        for name, flts in filters.items():
+            try:
+                columns = [c["name"] for c in inspector.get_columns(name, schema=schema)]
+            except Exception:
+                continue
+            for flt in flts:
+                if flt.column not in columns:
+                    raise ValueError(
+                        f"pipeline '{pipeline}': row_filters for table "
+                        f"'{name}' names column '{flt.column}', which the "
+                        f"table does not have. Columns: {columns}"
+                    )
+
     def query_adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
+        with lock:
+            if table.name in state["seen"]:
+                state["seen"].clear()
+                state["checked"] = False
+            state["seen"].add(table.name)
+            if not state["checked"] and engine is not None:
+                state["checked"] = True
+                try:
+                    check_all(engine, table.schema)
+                except BaseException:
+                    state["checked"] = False
+                    raise
         flts = filters.get(table.name)
         if not flts:
             return query
