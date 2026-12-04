@@ -10,7 +10,30 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.23.0 — 2026-12-04
+
+**Three things to know before upgrading.**
+
+- **The DB2 date arithmetic is untested against a real DB2.** On DB2, a `row_filters` relative date renders
+  `CURRENT DATE + (CAST(? AS INTEGER)) DAYS`. The tests show the SQL that is generated, not that DB2 accepts it. Run
+  one pipeline against your DB2 before you rely on it.
+- **A schedule's `missing` defaults to `fail`.** In `ScheduleComponent`, a key that no component in the code location
+  builds fails the load, naming the schedule, its file and the key. Set `missing: skip` on that schedule to leave such
+  keys out instead. The dlt factory's per-pipeline schedules drop a missing dlt key silently, so a schedule moved
+  from there can fail where it loaded before.
+- **A contract mapping's `where` gains `<`, `<=`, `>`, `>=` and `between`, but it refuses a relative date.**
+  `{relative: today | now, days: N}` is accepted only in a dlt pipeline's `row_filters`. A mapping that uses it fails
+  at load.
+
+Cut at `ca58609`, the merge of #203. It carries everything merged since `v0.22.0`: #199, #200, #201, #202 and #203.
+
+- **Signatures:**
+  - `validate_where` gains the optional keyword `allow_relative` (default `False`).
+  - `callback_for` gains the optional keyword `reference`.
+  - Existing calls of both are unchanged.
+- **Exports:** `ScheduleComponent` is new, and `WHERE_OPS` gained five values.
+- **Defaults:** no default of an existing export changed.
+- **Dependencies:** four new opt-in extras for dbt adapters. No existing extra and no declared pin changed.
 
 ### Added
 
