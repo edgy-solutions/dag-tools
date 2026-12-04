@@ -105,6 +105,33 @@ def _asset_names(tree: Any) -> None:
                 )
 
 
+def _job_names(tree: Any) -> None:
+    try:
+        from dagster.components.core.decl import PythonFileDecl
+    except ImportError:
+        return
+
+    owners: Dict[str, Dict[str, str]] = {"job": {}, "schedule": {}}
+    for decl in tree.find_root_decl().iterate_all_component_decls():
+        if isinstance(decl, PythonFileDecl) or any(True for _ in decl.iterate_child_component_decls()):
+            continue
+        path = _relative(tree, decl.path)
+        defs = tree.build_defs_at_path(decl.path)
+        names = {
+            "job": [job.name for job in defs.jobs or []],
+            "schedule": [schedule.name for schedule in defs.schedules or []],
+        }
+        for kind, found in names.items():
+            for name in found:
+                first = owners[kind].setdefault(name, path)
+                if first != path:
+                    raise ValueError(
+                        f"{first} and {path} both define the {kind} {name!r}. Dagster refuses a "
+                        f"repeated {kind} name only when the code location loads, and without "
+                        f"the files. Rename one of the two."
+                    )
+
+
 def check_stage_names(tree: Any) -> None:
     """Refuse a name that two components of ``tree`` both use, naming both.
 
@@ -112,12 +139,15 @@ def check_stage_names(tree: Any) -> None:
       they share dlt state. One component's own repeats are ``_claim_names``'.
     * An asset key built by two files of YAML components. Dagster refuses these too, but names
       only the key. Components written in Python files are not looked at.
+    * A job name or a schedule name defined by two files of YAML components (two
+      ``ScheduleComponent`` files, or one of them and a dlt pipeline's ``<pipeline>_job``).
 
     ``tree`` is a ``dagster.ComponentTree``. Definitions are built through ``tree``, which keeps them,
     so nothing is built twice.
     """
     _dlt_names(tree)
     _asset_names(tree)
+    _job_names(tree)
 
 
 def _load() -> dg.Definitions:

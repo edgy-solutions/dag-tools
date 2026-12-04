@@ -295,6 +295,38 @@ attributes:
     "Databricks Job Run ID": "databricks"
 ```
 
+### Schedule Component
+
+One file, several schedules, each one asset job over keys from any component (dlt, dbt, Python assets).
+
+```yaml
+type: dag_tools.components.schedule.ScheduleComponent
+attributes:
+  timezone: UTC                      # required, no default
+  sizes:                             # required if any schedule has `size`; name -> defaults
+    SMALL: {cpu: 500m, memory: 1Gi}
+    LARGE: {cpu: "2", memory: 6Gi}
+  schedules:
+    - name: fast_refresh             # the job's name; the schedule is `<name>_schedule`
+      cron: "*/5 * * * *"
+      size: LARGE                    # optional; env LARGE_CPU_REQUEST etc. override
+      tags: {team: data}             # optional, extra job tags
+      select:
+        keys: [src/orders/lines, src/orders/headers]   # `/`-separated asset keys
+      exclude_from: [daily_refresh]  # optional: remove MY keys from these schedules
+      missing: skip                  # skip | fail; default fail
+      enabled: false                 # optional; default false -> STOPPED
+    - name: daily_refresh
+      cron: "0 2 * * *"
+      select: "group:orders"         # a Dagster selection string instead of keys
+```
+
+- `missing`: `fail` (default) refuses the load listing every key the code location lacks (or that is external, not executable); `skip` drops them. It does not apply to a selection string.
+- `exclude_from`: this schedule's own keys are removed from the schedules named; self, unknown names and two schedules excluding each other are refused.
+- A schedule that selects no assets (after `missing: skip` and exclusions) is refused at load.
+- `enabled: true` starts the schedule RUNNING; otherwise it is STOPPED.
+- There is no skip-while-running guard, unlike a dlt pipeline's own `schedule:`.
+
 ### Grist Ingest Component
 Publish [Grist](https://www.getgrist.com/) documents/tables into Postgres so the pipeline can consume them. A single component wires a Grist resource, a SQL IO manager, a dynamic-partitioned ingest asset, and a discovery sensor. Each discovered table becomes a **human-friendly** dynamic partition — `<workspace>__<doc>__<table>`, normalized — which is also the destination Postgres table name; the opaque Grist doc/table ids travel in run config, not the key.
 
