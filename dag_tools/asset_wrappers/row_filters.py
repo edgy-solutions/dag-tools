@@ -35,6 +35,8 @@ and booleans are refused here exactly as in a mapping, because binding a
 value changes neither the float-equality hazard nor the text-versus-integer
 coercion question the warehouse would answer.
 """
+import importlib
+import inspect
 from typing import Any, Callable, Dict, List, Literal, Optional
 
 import sqlalchemy as sa
@@ -136,6 +138,99 @@ def build_query_callback(
     return query_adapter
 
 
+def resolve_callback_reference(pipeline: str, reference: str) -> Callable:
+    """Import ``"package.module:attribute"`` and return the callable.
+
+    Resolved at LOAD, so a typo fails where the operator still has the YAML
+    in front of them. Every refusal is a ``ValueError`` naming the pipeline
+    and the reference.
+    """
+    where = f"pipeline '{pipeline}': query_callback {reference!r}"
+    if not isinstance(reference, str) or reference.count(":") != 1:
+        raise ValueError(
+            f"{where} is not of the form 'package.module:attribute' "
+            f"(exactly one colon)."
+        )
+    module_name, attribute = reference.split(":")
+    if not module_name or not attribute:
+        raise ValueError(
+            f"{where} is not of the form 'package.module:attribute' "
+            f"(both sides must be non-empty)."
+        )
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as error:  # any import-time failure is a refusal
+        raise ValueError(
+            f"{where}: module {module_name!r} cannot be imported: "
+            f"{type(error).__name__}: {error}"
+        ) from error
+    try:
+        target = getattr(module, attribute)
+    except AttributeError as error:
+        raise ValueError(
+            f"{where}: module {module_name!r} has no attribute {attribute!r}."
+        ) from error
+    if not callable(target):
+        raise ValueError(f"{where}: {attribute!r} is not callable.")
+    return target
+
+
+def _callback_arity(pipeline: str, reference: str, fn: Callable) -> int:
+    """4 when ``fn`` can take ``(query, table, incremental, engine)``, else 2.
+
+    Decided by signature at load, never by catching ``TypeError``.
+    """
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"pipeline '{pipeline}': query_callback {reference!r}: the "
+            f"signature of the callable cannot be read ({error})."
+        ) from error
+    kinds = inspect.Parameter
+    params = list(signature.parameters.values())
+    required_keyword = [
+        p for p in params if p.kind is kinds.KEYWORD_ONLY and p.default is kinds.empty
+    ]
+    if not required_keyword:
+        if any(p.kind is kinds.VAR_POSITIONAL for p in params):
+            return 4
+        positional = [
+            p for p in params
+            if p.kind in (kinds.POSITIONAL_ONLY, kinds.POSITIONAL_OR_KEYWORD)
+        ]
+        required = [p for p in positional if p.default is kinds.empty]
+        for arity in (4, 2):
+            if len(positional) >= arity and len(required) <= arity:
+                return arity
+    raise ValueError(
+        f"pipeline '{pipeline}': query_callback {reference!r} must accept "
+        f"either (query, table) or (query, table, incremental, engine); its "
+        f"signature is {signature}."
+    )
+
+
+def _compose(
+    pipeline: str, reference: str, inner: Optional[Callable]
+) -> Callable:
+    """The dlt callback: ``inner`` (row filters) first, then the user function.
+
+    Always FOUR parameters (see ``build_query_callback``); the user function
+    is called with the 2 or 4 arguments decided here, at load.
+    """
+    fn = resolve_callback_reference(pipeline, reference)
+    arity = _callback_arity(pipeline, reference, fn)
+
+    def query_adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
+        if inner is not None:
+            query = inner(query, table, incremental, engine)
+        if arity == 4:
+            return fn(query, table, incremental, engine)
+        return fn(query, table)
+
+    return query_adapter
+
+
 def callback_for(
     pipeline: str,
     raw: Optional[Dict[str, Any]],
@@ -143,7 +238,8 @@ def callback_for(
     builds_sql_query: bool,
     source_description: str,
     declared_sources: Optional[List[str]] = None,
-):
+    reference: Optional[str] = None,
+) -> Optional[Callable]:
     """Parse a pipeline's ``row_filters`` and return its query callback.
 
     The one place both the component and the dev loader resolve filters, so
@@ -155,14 +251,22 @@ def callback_for(
     ``declared_sources`` validates the table names when ``sources`` has been
     narrowed (``--tables``); a filter for a table outside the narrowing is
     then simply never applied.
+
+    ``reference`` is a pipeline's ``query_callback``, ``"package.module:attr"``.
+    It is resolved here, at load, and runs AFTER the row filters, receiving
+    the filtered query. The returned callback always takes four parameters.
     """
     filters = parse_row_filters(pipeline, raw or {}, declared_sources or sources)
-    if not filters:
+    if not filters and reference is None:
         return None
     if not builds_sql_query:
+        field = "row_filters" if filters else "query_callback"
         raise ValueError(
-            f"pipeline '{pipeline}': row_filters is set, but this source "
+            f"pipeline '{pipeline}': {field} is set, but this source "
             f"({source_description}) does not build a SQL query to filter; "
             f"an ignored field is a trap. Remove it."
         )
-    return build_query_callback(pipeline, filters)
+    inner = build_query_callback(pipeline, filters)
+    if reference is None:
+        return inner
+    return _compose(pipeline, reference, inner)

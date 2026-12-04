@@ -77,7 +77,8 @@ def test_the_default_construction_still_works():
 #: of the component could not disagree with it.
 COMPONENT_POPS = {
     "DltPipelineComponent": {
-        "sources", "source_keys", "schedule", "table_config", "row_filters", "hints",
+        "sources", "source_keys", "schedule", "table_config", "row_filters",
+        "query_callback", "hints",
         "name",
     },
     "RestateDltSyncComponent": {

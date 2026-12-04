@@ -152,6 +152,7 @@ def build_runnables_from_defs(
             f"driver {source_config.get('drivername')!r}"
         ),
         declared_sources=declared_sources or sources,
+        reference=attrs.pop("query_callback", None),
     )
 
     # Anything that is not a DltAssetGroupConfig field is component

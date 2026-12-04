@@ -10,6 +10,12 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Added
+
+- **`query_callback` in a `DltPipelineComponent` pipeline's YAML** names a Python function, `"package.module:attribute"`, as the pipeline's dlt `query_adapter_callback`, for a filter `row_filters` cannot express. It is resolved at load (a bad format, an unimportable module, a missing or non-callable attribute or an unusable signature fails the load naming the pipeline), takes `(query, table)` or `(query, table, incremental, engine)`, runs after `row_filters` when both are set, and is refused on a source that builds no SQL query. The dev loader honours it through the same function. Signature change: `callback_for` gained an optional keyword argument `reference` (existing calls unchanged). No export and no default changed.
+
 ## 0.22.0 — 2026-12-02
 
 **Two changes can affect an upgrading deployment.** Both come from #196 and both concern `DltPipelineComponent`:
