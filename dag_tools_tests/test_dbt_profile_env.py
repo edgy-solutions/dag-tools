@@ -155,3 +155,67 @@ def test_nothing_is_set_when_it_is_left_out(project_dir):
     before = dict(os.environ)
     build_dbt_component(attributes(project_dir, profile_env=None))
     assert dict(os.environ) == before
+
+
+# profile_env_placeholder ---------------------------------------------------------------------
+
+def test_a_placeholder_stands_in_for_an_unset_reference_at_load(project_dir):
+    component = build_dbt_component(
+        attributes(project_dir, prepare_if_dev=False, profile_env_placeholder="unset")
+    )
+    assert os.environ["DBT_SHOP_PASSWORD"] == "unset"
+    assert os.environ["DBT_SHOP_HOST"] == "warehouse"
+    assert os.environ["DBT_SHOP_DATABASE"] == "lake"
+    assert component.profile_env_placeholder == "unset"
+
+
+def test_the_text_none_is_not_a_placeholder_because_dagster_renders_it_natively(project_dir):
+    # Dagster renders every YAML string through Jinja's NativeTemplate: "None" arrives as None,
+    # which means "no placeholder". The documented example is therefore plain text.
+    component = build_dbt_component(
+        attributes(project_dir, prepare_if_dev=False, profile_env_placeholder="None")
+    )
+    assert component.profile_env_placeholder is None
+    assert "DBT_SHOP_PASSWORD" not in os.environ
+
+
+def test_a_value_already_in_the_environment_is_kept_over_the_placeholder(project_dir):
+    os.environ["DBT_SHOP_PASSWORD"] = "already"
+    build_dbt_component(attributes(project_dir, prepare_if_dev=False, profile_env_placeholder="unset"))
+    assert os.environ["DBT_SHOP_PASSWORD"] == "already"
+
+
+def test_a_set_reference_beats_the_placeholder(project_dir):
+    os.environ["SHOP_SECRET"] = "s3cret"
+    build_dbt_component(attributes(project_dir, prepare_if_dev=False, profile_env_placeholder="unset"))
+    assert os.environ["DBT_SHOP_PASSWORD"] == "s3cret"
+
+
+def test_a_run_still_refuses_an_unset_reference_with_the_placeholder_on(project_dir):
+    component = build_dbt_component(
+        attributes(project_dir, prepare_if_dev=False, profile_env_placeholder="unset")
+    )
+    assert os.environ["DBT_SHOP_PASSWORD"] == "unset"
+    with pytest.raises(ValueError, match="profile_env.DBT_SHOP_PASSWORD: .*SHOP_SECRET is not set"):
+        next(iter(component.execute(None, None)))
+
+
+@pytest.mark.parametrize("text", ["", "  "])
+def test_an_empty_placeholder_is_refused(project_dir, text):
+    with pytest.raises(ValueError, match="empty.*dbt reads an empty value as missing"):
+        build_dbt_component(attributes(project_dir, prepare_if_dev=False, profile_env_placeholder=text))
+
+
+def test_dbt_parse_needs_the_placeholder_when_the_reference_is_unset(project_dir):
+    # `dbt parse` renders the profile and refuses an unset `user`, as an image build without secrets
+    # does. (An unset password does not stop a parse, so the fixture's password cannot show this.)
+    profile = project_dir / "profiles.yml"
+    profile.write_text(profile.read_text().replace("user: u", "user: \"{{ env_var('DBT_SHOP_USER') }}\""))
+    values = {**VALUES, "DBT_SHOP_USER": {"env": "SHOP_USER"}}
+    os.environ.pop("SHOP_USER", None)
+    os.environ["DAGSTER_IS_DEV_CLI"] = "1"
+    with pytest.raises(Exception, match="Env var required but not provided: 'DBT_SHOP_USER'"):
+        build_dbt_defs({**attributes(project_dir), "profile_env": values})
+    defs = build_dbt_defs({**attributes(project_dir, profile_env_placeholder="unset"), "profile_env": values})
+    assert os.environ["DBT_SHOP_USER"] == "unset"
+    assert [k.to_user_string() for k in only_asset(defs).keys] == ["dbt/lake/marts/stg"]
