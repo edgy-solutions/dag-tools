@@ -144,9 +144,15 @@ def _relative_oracle(element: RelativeDate, compiler: Any, **kw: Any) -> str:
 
 
 def _relative_db2(element: RelativeDate, compiler: Any, **kw: Any) -> str:
-    days = f"CAST({compiler.process(element.days, **kw)} AS INTEGER)"
+    # A labelled duration, not ADD_DAYS: ADD_DAYS exists only on newer DB2
+    # releases and differs by platform, while `<date> + (n) DAYS` works on
+    # DB2 for LUW, z/OS and i across versions. The CAST is parenthesised
+    # because a labelled duration takes a parenthesised expression, a
+    # constant, a column or a function before DAYS, and a bare cast
+    # specification is none of those.
+    days = f"(CAST({compiler.process(element.days, **kw)} AS INTEGER))"
     base = "CURRENT DATE" if element.kind == "today" else "CURRENT TIMESTAMP"
-    return f"ADD_DAYS({base}, {days})"
+    return f"{base} + {days} DAYS"
 
 
 # DB2 under either name SQLAlchemy's dialect may report; ibm_db_sa is not a

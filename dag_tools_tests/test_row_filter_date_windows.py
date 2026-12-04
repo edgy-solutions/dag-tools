@@ -82,11 +82,11 @@ WINDOW = {
         (oracle.dialect(),
          "TRUNC(SYSDATE) + :days_1", "TRUNC(SYSDATE) + :days_2"),
         (_Db2Sa(),
-         "ADD_DAYS(CURRENT DATE, CAST(:days_1 AS INTEGER))",
-         "ADD_DAYS(CURRENT DATE, CAST(:days_2 AS INTEGER))"),
+         "CURRENT DATE + (CAST(:days_1 AS INTEGER)) DAYS",
+         "CURRENT DATE + (CAST(:days_2 AS INTEGER)) DAYS"),
         (_Db2(),
-         "ADD_DAYS(CURRENT DATE, CAST(:days_1 AS INTEGER))",
-         "ADD_DAYS(CURRENT DATE, CAST(:days_2 AS INTEGER))"),
+         "CURRENT DATE + (CAST(:days_1 AS INTEGER)) DAYS",
+         "CURRENT DATE + (CAST(:days_2 AS INTEGER)) DAYS"),
     ],
 )
 def test_today_window_per_dialect(dialect, expected_low, expected_high):
@@ -106,8 +106,8 @@ def test_today_window_per_dialect(dialect, expected_low, expected_high):
         (_Snowflake(), "DATEADD(day, :days_1, CURRENT_TIMESTAMP())"),
         (_ClickHouse(), "addDays(now(), :days_1)"),
         (oracle.dialect(), "SYSDATE + :days_1"),
-        (_Db2Sa(), "ADD_DAYS(CURRENT TIMESTAMP, CAST(:days_1 AS INTEGER))"),
-        (_Db2(), "ADD_DAYS(CURRENT TIMESTAMP, CAST(:days_1 AS INTEGER))"),
+        (_Db2Sa(), "CURRENT TIMESTAMP + (CAST(:days_1 AS INTEGER)) DAYS"),
+        (_Db2(), "CURRENT TIMESTAMP + (CAST(:days_1 AS INTEGER)) DAYS"),
     ],
 )
 def test_now_per_dialect(dialect, expected):
