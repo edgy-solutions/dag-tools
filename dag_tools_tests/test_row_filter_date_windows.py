@@ -8,7 +8,8 @@ SQLAlchemy dialects are not installed, so a minimal stand-in
 All table and column names are invented.
 """
 import sqlite3
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+from decimal import Decimal
 
 import pytest
 import sqlalchemy as sa
@@ -31,6 +32,14 @@ class _Snowflake(DefaultDialect):
 
 class _ClickHouse(DefaultDialect):
     name = "clickhouse"
+
+
+class _Db2Sa(DefaultDialect):
+    name = "ibm_db_sa"
+
+
+class _Db2(DefaultDialect):
+    name = "db2"
 
 
 def _orders() -> sa.Table:
@@ -72,6 +81,12 @@ WINDOW = {
          "addDays(today(), :days_1)", "addDays(today(), :days_2)"),
         (oracle.dialect(),
          "TRUNC(SYSDATE) + :days_1", "TRUNC(SYSDATE) + :days_2"),
+        (_Db2Sa(),
+         "ADD_DAYS(CURRENT DATE, CAST(:days_1 AS INTEGER))",
+         "ADD_DAYS(CURRENT DATE, CAST(:days_2 AS INTEGER))"),
+        (_Db2(),
+         "ADD_DAYS(CURRENT DATE, CAST(:days_1 AS INTEGER))",
+         "ADD_DAYS(CURRENT DATE, CAST(:days_2 AS INTEGER))"),
     ],
 )
 def test_today_window_per_dialect(dialect, expected_low, expected_high):
@@ -91,6 +106,8 @@ def test_today_window_per_dialect(dialect, expected_low, expected_high):
         (_Snowflake(), "DATEADD(day, :days_1, CURRENT_TIMESTAMP())"),
         (_ClickHouse(), "addDays(now(), :days_1)"),
         (oracle.dialect(), "SYSDATE + :days_1"),
+        (_Db2Sa(), "ADD_DAYS(CURRENT TIMESTAMP, CAST(:days_1 AS INTEGER))"),
+        (_Db2(), "ADD_DAYS(CURRENT TIMESTAMP, CAST(:days_1 AS INTEGER))"),
     ],
 )
 def test_now_per_dialect(dialect, expected):
@@ -291,7 +308,8 @@ def test_a_datetime_value_against_a_date_literal_compares_at_midnight():
         (True, _planned(">", 1)),
         (3, _planned(">", "2024-01-01")),
         (date(2024, 1, 1), _planned(">", "2024-01-01T10:00:00")),
-        (3.5, _planned(">", 1)),
+        (True, _planned("<=", 1)),
+        (3, _planned("between", values=["2024-01-01", "2024-02-01"])),
     ],
 )
 def test_the_row_route_refuses_a_type_it_would_have_to_coerce(value, flt):
@@ -393,3 +411,172 @@ def test_a_real_column_named_with_quotes_and_semicolons_is_quoted_and_bound():
     with engine.connect() as conn:
         assert [r.id for r in conn.execute(query)] == [1]
         assert conn.execute(sa.text("select count(*) from t")).scalar() == 2
+
+
+# ---------------------------------------------------------------------------
+# existing operators: no behaviour change
+# ---------------------------------------------------------------------------
+
+OLD_OPS = ("=", "!=", "in", "not_null", "not_in", "is_null")
+NEW_OPS = ("<", "<=", ">", ">=", "between")
+
+
+def test_the_six_old_operators_are_the_first_six_of_the_grammar():
+    assert WHERE_OPS[:6] == ("=", "!=", "in", "not_in", "is_null", "not_null")
+    assert set(OLD_OPS) | set(NEW_OPS) == set(WHERE_OPS)
+
+
+@pytest.mark.parametrize(
+    "value, flt, expected",
+    [
+        (Decimal("5"), _planned("=", 5), True),
+        (5.0, _planned("=", 5), True),
+        (Decimal("5.5"), _planned("=", 5), False),
+        ("5", _planned("=", 5), False),
+        (date(2024, 1, 1), _planned("=", 5), False),
+        ("abc", _planned("!=", 5), True),
+        (Decimal("5"), _planned("!=", 5), False),
+        ("x", _planned("in", values=[1, 2]), False),
+        (Decimal("2"), _planned("in", values=[1, 2]), True),
+        ("x", _planned("not_in", values=[1, 2]), True),
+        (b"x", _planned("not_in", values=[1, 2]), True),
+        (True, _planned("=", 1), False),
+        (True, _planned("in", values=[1]), False),
+        (0, _planned("=", False), False),
+        (date(2024, 1, 1), _planned("is_null"), False),
+        (date(2024, 1, 1), _planned("not_null"), True),
+        (None, _planned("is_null"), True),
+        (None, _planned("not_null"), False),
+        (None, _planned("="), False),
+        (None, _planned("!=", 1), False),
+        (None, _planned("not_in", values=[1]), False),
+    ],
+)
+def test_old_operators_never_raise_on_mismatched_types(value, flt, expected):
+    assert _filter_holds(flt, {"n": value}) is expected
+
+
+def _accepted(flt):
+    try:
+        validate_where(flt)
+        return True
+    except ValueError:
+        return False
+
+
+def _w(op, **kw):
+    return {"column": "c", "op": op, **kw}
+
+
+# Each outcome was recorded from origin/master's validate_where.
+OLD_ACCEPTED = [
+    _w("=", value=1), _w("=", value="a"), _w("!=", value=1), _w("=", value=""),
+    _w("in", values=[1]), _w("in", values=["a", "b"]), _w("not_in", values=[1, 2]),
+    _w("is_null"), _w("not_null"), _w("=", value=1, extra=1),
+]
+OLD_REFUSED = [
+    _w("="), _w("=", value=None), _w("=", value=True), _w("=", value=[1]),
+    _w("=", value=1, values=[1]),
+    _w("in", values=[]), _w("in", values="x"), _w("in", values=[None]),
+    _w("in", values=[True]), _w("in"), _w("in", value=1),
+    _w("is_null", value=1), _w("not_null", values=[1]),
+    {"op": "="}, _w("!=", value=1.5), _w("in", values=["a", 2]),
+    _w("not_in", values=[1.5]),
+    # a dict value: refused on master by the literal check, still refused
+    _w("=", value={"relative": "today"}),
+    _w("!=", value={"relative": "today", "days": -1}),
+    _w("in", values=[{"relative": "today"}]),
+    _w("not_in", values=[1, {"relative": "now"}]),
+    _w("is_null", value={"relative": "today"}),
+    _w("not_null", values=[{"relative": "today"}]),
+]
+
+
+@pytest.mark.parametrize("flt", OLD_ACCEPTED, ids=str)
+def test_validate_where_still_accepts_what_master_accepted(flt):
+    assert _accepted(flt)
+    validate_where(flt, allow_relative=True)
+
+
+@pytest.mark.parametrize("flt", OLD_REFUSED, ids=str)
+def test_validate_where_still_refuses_what_master_refused(flt):
+    assert not _accepted(flt)
+    with pytest.raises(ValueError):
+        validate_where(flt, allow_relative=True)
+
+
+@pytest.mark.parametrize(
+    "value, literal, op, expected",
+    [
+        (Decimal("5"), 5, "<", False), (Decimal("5"), 5, "<=", True),
+        (Decimal("5.01"), 5, ">", True), (Decimal("4.99"), 5, ">=", False),
+        (5.5, 5, ">", True), (5.5, 5, "<", False),
+        (4.5, 5, "<=", True), (5.0, 5, ">=", True),
+    ],
+)
+def test_numeric_values_order_against_int_literals_as_sql_does(value, literal, op, expected):
+    flt = _planned(op, literal)
+    assert _filter_holds(flt, {"n": value}) is expected
+    rows = [value] if not isinstance(value, Decimal) else [float(value)]
+    assert (_sql_rows(flt, rows) == [0]) is expected
+
+
+@pytest.mark.parametrize("value, expected", [
+    (Decimal("1"), True), (Decimal("1.5"), True), (10.0, True),
+    (Decimal("10.01"), False), (0.99, False), (3, True),
+])
+def test_between_takes_numeric_values_against_int_literals(value, expected):
+    flt = _planned("between", values=[1, 10])
+    assert _filter_holds(flt, {"n": value}) is expected
+
+
+@pytest.mark.parametrize("op", ["<", "<=", ">", ">="])
+@pytest.mark.parametrize("value", [Decimal("2"), 2.5, 3])
+def test_every_ordering_op_accepts_decimal_and_float(op, value):
+    assert isinstance(_filter_holds(_planned(op, 3), {"n": value}), bool)
+
+
+def test_a_bool_is_refused_on_either_side():
+    with pytest.raises(RenderError):
+        _filter_holds(_planned("<", 3), {"n": True})
+    with pytest.raises(ValueError):
+        validate_where(_w(">", value=True))
+
+
+def test_timezone_mismatch_and_date_against_datetime_stay_refused():
+    aware = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(RenderError):
+        _filter_holds(_planned(">", "2024-01-01T00:00:00"), {"n": aware})
+    with pytest.raises(RenderError):
+        _filter_holds(_planned(">", "2024-01-01T00:00:00+00:00"), {"n": datetime(2024, 1, 1)})
+    with pytest.raises(RenderError):
+        _filter_holds(_planned(">", "2024-01-01T10:00:00"), {"n": date(2024, 1, 1)})
+    flt = _planned(">=", "2024-01-01")
+    assert _filter_holds(flt, {"n": datetime(2024, 1, 1)}) is True
+
+
+def test_a_reflection_error_skips_the_early_check_and_the_per_table_check_runs(monkeypatch):
+    engine = _engine("create table a (id integer)", "create table b (id integer)")
+
+    class Broken:
+        def get_columns(self, *a, **k):
+            raise RuntimeError("permission denied")
+
+    cb = _callback({
+        "a": [{"column": "id", "op": ">", "value": 1}],
+        "b": [{"column": "id", "op": "not_null"}],
+    })
+    monkeypatch.setattr(sa, "inspect", lambda e: Broken())
+    table = _reflect(engine, "a")
+    query = cb(sa.select(table), table, None, engine)
+    assert "id >" in str(query).replace("\n", " ")
+
+    def boom(e):
+        raise RuntimeError("cannot inspect")
+
+    monkeypatch.setattr(sa, "inspect", boom)
+    query = cb(sa.select(table), table, None, engine)
+    assert "id >" in str(query).replace("\n", " ")
+    cb2 = _callback({"a": [{"column": "missing", "op": "not_null"}]})
+    with pytest.raises(ValueError, match="'missing'"):
+        cb2(sa.select(table), table, None, engine)

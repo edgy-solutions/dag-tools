@@ -72,7 +72,9 @@ from dag_tools.contract_mapping.mapping import (
 OPS = WHERE_OPS
 Op = Literal[WHERE_OPS]  # type: ignore[valid-type]  # derived from one place
 _ORDER_OPS = ("<", "<=", ">", ">=")
-RELATIVE_DIALECTS = ("postgresql", "mssql", "snowflake", "clickhouse", "oracle")
+RELATIVE_DIALECTS = (
+    "postgresql", "mssql", "snowflake", "clickhouse", "oracle", "ibm_db_sa", "db2",
+)
 
 
 class RelativeDate(ColumnElement):
@@ -139,6 +141,18 @@ def _relative_oracle(element: RelativeDate, compiler: Any, **kw: Any) -> str:
     days = compiler.process(element.days, **kw)
     base = "TRUNC(SYSDATE)" if element.kind == "today" else "SYSDATE"
     return f"{base} + {days}"
+
+
+def _relative_db2(element: RelativeDate, compiler: Any, **kw: Any) -> str:
+    days = f"CAST({compiler.process(element.days, **kw)} AS INTEGER)"
+    base = "CURRENT DATE" if element.kind == "today" else "CURRENT TIMESTAMP"
+    return f"ADD_DAYS({base}, {days})"
+
+
+# DB2 under either name SQLAlchemy's dialect may report; ibm_db_sa is not a
+# dependency, the rule is simply registered under both names.
+compiles(RelativeDate, "ibm_db_sa")(_relative_db2)
+compiles(RelativeDate, "db2")(_relative_db2)
 
 
 class RowFilter(BaseModel):
@@ -253,13 +267,19 @@ def build_query_callback(
     lock = threading.Lock()
 
     def check_all(engine: Any, schema: Optional[str]) -> None:
-        inspector = sa.inspect(engine)
+        # An early report only. Any reflection error (a missing table, a
+        # permission error, an object type the inspector cannot read) skips
+        # that table, or the whole check, and leaves the per-table check in
+        # the adapter to run as it always did. Only "column not in table"
+        # raises.
+        try:
+            inspector = sa.inspect(engine)
+        except Exception:
+            return
         for name, flts in filters.items():
             try:
                 columns = [c["name"] for c in inspector.get_columns(name, schema=schema)]
-            except sa.exc.NoSuchTableError:
-                # Not in this run (narrowed sources) or absent: dlt's own
-                # reflection fails an absent table that IS in the run.
+            except Exception:
                 continue
             for flt in flts:
                 if flt.column not in columns:

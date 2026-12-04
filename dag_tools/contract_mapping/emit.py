@@ -381,14 +381,18 @@ _ORDER_OPS = ("<", "<=", ">", ">=")
 def _ordering_operand(value: Any, literal: Any, where: str) -> Any:
     """`literal` parsed to the type of `value`, or refuse naming both types.
 
-    An int against an int; a date against a date; a datetime against a
-    datetime, or against a date (compared with that date at midnight, which
-    is what a warehouse does with a date literal). Anything else, a bool, a
-    date against a datetime literal, a text value, raises: never coerced.
+    Only the five ordering operators call this; `=`, `!=`, `in` and `not_in`
+    never raise on a type mismatch. An int literal against an `int`,
+    `Decimal` or `float` value (compared directly, as Python and a SQL
+    database both compare them exactly); a date against a date; a datetime
+    against a datetime, or against a date (compared with that date at
+    midnight, which is what a warehouse does with a date literal). Anything
+    else, a bool on either side, a date against a datetime literal, a naive
+    against a timezone-aware datetime, a text value, raises: never coerced.
     """
     kind = ordering_literal_kind(literal, where)
     if kind == "int":
-        if isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(value, (int, Decimal, float)) and not isinstance(value, bool):
             return literal
     elif isinstance(value, datetime):
         if kind == "datetime":
