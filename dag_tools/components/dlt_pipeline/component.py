@@ -115,7 +115,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
             )
             pipeline_attrs.pop("sources", None)
             pipeline_attrs.pop("source_keys", None)
-            # These four are component-only keys and MUST be popped before
+            # These five are component-only keys and MUST be popped before
             # DltAssetGroupConfig, which now refuses unknown keys: an unpopped
             # one fails the load rather than silently disabling its feature.
             # That is the trade this pop exists for -- before extra="forbid" a
@@ -127,6 +127,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
             schedule = pipeline_attrs.pop("schedule", None)
             raw_table_config = pipeline_attrs.pop("table_config", None) or {}
             raw_row_filters = pipeline_attrs.pop("row_filters", None) or {}
+            callback_reference = pipeline_attrs.pop("query_callback", None)
 
             table_config: Dict[str, TableSpec] = {
                 name: TableSpec.model_validate(spec)
@@ -154,6 +155,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
                     f"type {resolved_source.get('type')!r}, "
                     f"driver {resolved_source.get('drivername')!r}"
                 ),
+                reference=callback_reference,
             )
 
             name = pipeline_name(pipeline_key, pipeline_attrs)

@@ -117,6 +117,50 @@ There are **three** ways to size a pipeline's k8s resources, all landing on the 
 
 **Per-pipeline `schedule`.** A pipeline may carry `schedule: {cron: "0 * * * *", enabled: false, timezone: "Europe/Berlin"}` (`cron` required; `enabled` defaults to `false`; `timezone` is passed through only when set; any other key fails the load). The component then emits `<pipeline name>_job` and `<pipeline name>_schedule`. The schedule is created **STOPPED** unless `enabled: true`, and its job selects **explicit asset keys** (exactly that pipeline's assets, never `AssetSelection.all()`). A tick is skipped while a run of the job is still queued or in progress. A `schedule` on a pipeline that produced no assets fails the load. It is built in Python, so it works on the Dagster 1.10.19 floor with no `post_processing`.
 
+**Filtering rows, and a Python callback when you need one.** Prefer `row_filters`: it is structured YAML (`=`, `!=`, `in`, `not_in`, `is_null`, `not_null`), values are bound as query parameters, and a mistyped column fails the run rather than extracting everything. When a filter `row_filters` cannot express is needed, name a Python function as the pipeline's dlt `query_adapter_callback`:
+
+```yaml
+pipelines:
+  recent_orders:
+    sources: [orders]
+    query_callback: "my_project.callbacks:last_14_days"
+```
+
+```python
+# my_project/callbacks.py
+import sqlalchemy as sa
+
+def last_14_days(query, table):
+    return query.where(
+        table.c.event_date >= sa.func.current_date() - sa.text("INTERVAL '14 days'")
+    )
+```
+
+The reference is `"package.module:attribute"` (exactly one colon). It is imported **at load**, so a wrong format, a module that cannot be imported, a missing or non-callable attribute, or a signature that fits neither shape fails the load with an error naming the pipeline. The function takes either `(query, table)` or `(query, table, incremental, engine)` and returns the query; a function with `*args` is given all four. It is applied to every table the pipeline reads, so branch on `table.name` if tables differ. With `row_filters` also set, the row filters apply first and the callback receives the filtered query. It works on SQL sources only: on a source that builds no SQL query (a non-legacy source kind, or the filesystem driver) it is refused at load.
+
+SQL date functions differ per database, so write the callback for the database it runs against. For example, on SQL Server SQLAlchemy's `current_date()` compiles to `GETDATE()`, which is the current moment, not today's date, and an `INTERVAL` literal is not valid there at all.
+
+For a pipeline that needs more than a callback, skip the YAML key and build the assets in Python. Put a `definitions.py` in the project's defs folder that calls `create_dlt_assets(..., query_callback=fn)` with a `DltAssetGroupConfig` and returns `dg.Definitions`:
+
+```python
+# defs/orders/definitions.py
+import dagster as dg
+from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig
+from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
+from my_project.callbacks import last_14_days
+
+assets = create_dlt_assets(
+    sources=["orders"],
+    source_config={...},   # as in the component's source_config
+    dest_config={...},     # as in the component's dest_config
+    config=DltAssetGroupConfig(name="recent_orders", dest_schema="raw"),
+    query_callback=last_14_days,
+)
+defs = dg.Definitions(assets=assets)
+```
+
+The callback's module must be importable by the code location: it lives in the project's root module or in an installed package.
+
 `source_config.type` selects a source kind (`dag_tools.asset_wrappers.source_kinds`); a missing or unrecognised value keeps today's `drivername` dispatch.
 
 For Python callers of `create_dlt_assets`, the same helper is available directly: `dag_tools.utils.k8s.resolve_k8s_resource_tags("<PREFIX>")`.
