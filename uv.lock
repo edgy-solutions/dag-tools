@@ -1863,6 +1863,7 @@ all = [
     { name = "jmespath" },
     { name = "lxml" },
     { name = "moto", extra = ["s3"] },
+    { name = "opentelemetry-api" },
     { name = "pandas" },
     { name = "pgserver" },
     { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1890,6 +1891,7 @@ broker = [
     { name = "fsspec" },
     { name = "httpx" },
     { name = "hypercorn" },
+    { name = "opentelemetry-api" },
     { name = "pandas" },
     { name = "psycopg2-binary" },
     { name = "pydantic" },
@@ -2003,6 +2005,7 @@ requires-dist = [
     { name = "jmespath", marker = "extra == 'documents'", specifier = ">=1.0" },
     { name = "lxml", marker = "extra == 'documents'", specifier = ">=5.0" },
     { name = "moto", extras = ["s3"], marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "opentelemetry-api", marker = "extra == 'broker'", specifier = "<1.46" },
     { name = "oracledb", specifier = ">=3.4.2" },
     { name = "pandas", marker = "extra == 'broker'" },
     { name = "pandas", marker = "extra == 'orchestrator'", specifier = ">=2.3.3" },
@@ -4053,6 +4056,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/3d/f9/88d94a75de065ea32619465d2f77b29a0469500e99012523b91cc4141cd1/openpyxl-3.1.5.tar.gz", hash = "sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050", size = 186464, upload-time = "2024-06-28T14:03:44.161Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl", hash = "sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2", size = 250910, upload-time = "2024-06-28T14:03:41.161Z" },
+]
+
+[[package]]
+name = "opentelemetry-api"
+version = "1.45.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c1/6f/232335085d0f5b1fd61fcbae1099a2d433ac4d0e5ab5f8423a1a9861a8d8/opentelemetry_api-1.45.3.tar.gz", hash = "sha256:3b8b2769fffe5118a310c93639da9c02cbbcfde488866c721b0e7bc0d67a4ab5", size = 73279, upload-time = "2026-12-01T09:38:28.314Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/20/9cae605f31522831fdda12161c543b011295177d5179dcf48b3f3d89913c/opentelemetry_api-1.45.3-py3-none-any.whl", hash = "sha256:7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf", size = 60336, upload-time = "2026-12-01T09:38:07.013Z" },
 ]
 
 [[package]]
