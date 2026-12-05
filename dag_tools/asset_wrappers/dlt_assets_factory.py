@@ -340,6 +340,12 @@ def driver_name(config: Mapping[str, Any]) -> str:
     return config.get("drivername") or config.get("protocol") or config.get("resource", "")
 
 
+# dag-tools words, not connection options: `protocol` and `resource` spell the
+# driver (read by `driver_name`), `get_source_fn` is an IO manager's resolver
+# name. The URL query goes to the DB driver, and libpq refuses an unknown key.
+_NOT_CONNECTION_OPTIONS = frozenset({"protocol", "resource", "get_source_fn"})
+
+
 def config_to_credentials(
     config: Dict[str, Any], kinds: Optional[List[str]] = None
 ) -> Any:
@@ -429,6 +435,8 @@ def config_to_credentials(
             if parsed_dsn and key == "database":
                 continue
             setattr(creds, key, item)
+        elif key in _NOT_CONNECTION_OPTIONS:
+            continue
         elif key not in ["destination", "type"]:
             # An unset (None) key must not overwrite the class's own default.
             if key in declared and item is not None:

@@ -27,6 +27,11 @@ it back are named.
   fastapi 0.165.1, which calls its `_logs.get_logger` with positional arguments: every request to the broker or
   the gateway failed with a `TypeError`. A fresh install resolved the pair; the bound picks 1.45.x. One new upper
   bound in `broker` (and so `all`); no signature, export or default changed.
+- `protocol`, `resource` and `get_source_fn` in a written-out `source_config`, `dest_config` or `staging_config`
+  (and anything else built by `config_to_credentials`) no longer reach the connection URL's query. Before: a
+  postgres login carrying any of them was refused by libpq before connecting, and the DB2 dialect ibm_db_sa 0.5.0
+  copies every query key into its DSN. The driver is still read from `protocol`/`resource`. No asset key moves.
+  No signature, export or default changed.
 
 ## 0.23.0 — 2026-12-04
 
