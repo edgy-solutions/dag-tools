@@ -10,6 +10,15 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Fixed
+
+- A written-out `filesystem` login with no AWS or Azure keys raised `TypeError: Cannot instantiate typing.Union`
+  (dlt's `FileSystemCredentials` is a Union, not a class). A local path (`file://` or plain) now loads with no
+  credentials: the destination and the `filesystem` source get `credentials=None`. No signature, export or default
+  changed; the AWS and Azure paths are untouched.
+
 ## 0.23.1 — 2026-12-05
 
 Cut at `8942746`, the merge of #207. It carries everything merged since `v0.23.0`: #206, #205 and #207.
