@@ -31,6 +31,7 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
     using_dagster_dev,
     write_env_vars,
     DltAssetConfig,
+    _LocalFilesystemCredentials,
 )
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
 from dag_tools.asset_wrappers.sources.sql_ct_database import sql_ct_database
@@ -141,6 +142,8 @@ def get_destination(credentials: Any, config: Dict[str, Any] = None, vars: Dict[
             if database and "bucket_url" in config:
                 config["bucket_url"] = f"{config['bucket_url']}/{database}"
 
+            if isinstance(credentials, _LocalFilesystemCredentials):
+                return dlt.destinations.filesystem(credentials=None, **config)
             config["destination_name"] = "s3" if credentials.__class__.__name__ == "AwsCredentials" else "abs"
             return dlt.destinations.filesystem(credentials=credentials, **config)
             
@@ -299,7 +302,11 @@ def build_dlt_source(
 
                 res = (
                     filesystem(
-                        credentials=base["creds"],
+                        credentials=(
+                            None
+                            if isinstance(base["creds"], _LocalFilesystemCredentials)
+                            else base["creds"]
+                        ),
                         bucket_url=bucket_path,
                         file_glob="*.parquet",
                         **fs_kwargs,

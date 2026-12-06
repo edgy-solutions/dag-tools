@@ -6,7 +6,9 @@ from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Union
 
 import dlt
 from dlt.common.configuration.specs.azure_credentials import AzureCredentials
-from dlt.common.storages.configuration import AwsCredentials, FileSystemCredentials
+from dlt.common.configuration import configspec
+from dlt.common.configuration.specs import CredentialsConfiguration
+from dlt.common.storages.configuration import AwsCredentials
 from dlt.destinations.impl.clickhouse.configuration import ClickHouseCredentials
 from dlt.destinations.impl.databricks.configuration import DatabricksCredentials
 from dlt.destinations.impl.snowflake.configuration import SnowflakeCredentials
@@ -25,6 +27,14 @@ from dagster import (
 )
 from dagster_dlt.translator import DagsterDltTranslator, DltResourceTranslatorData
 from dag_tools.components.datahub_lineage import get_datahub_metadata
+
+
+# dlt's `FileSystemCredentials` is a typing.Union, not a class, so it cannot be
+# instantiated. A local path (file:// or plain) has no login, so this carries only
+# the drivername and the destination/source are built with credentials=None.
+@configspec
+class _LocalFilesystemCredentials(CredentialsConfiguration):
+    drivername: str = "filesystem"
 
 logger = logging.getLogger("dlt_manager")
 
@@ -374,7 +384,7 @@ def config_to_credentials(
             kind = "azure"
             creds = AzureCredentials()
         else:
-            creds = FileSystemCredentials()
+            creds = _LocalFilesystemCredentials()
     elif drivername == "clickhouse":
         creds = ClickHouseCredentials()
     elif drivername == "databricks":
