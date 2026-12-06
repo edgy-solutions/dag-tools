@@ -10,7 +10,17 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.23.1 — 2026-12-05
+
+Cut at `8942746`, the merge of #207. It carries everything merged since `v0.23.0`: #206, #205 and #207.
+
+- **Signatures and exports:** none changed. `CustomDbtProjectComponent` gains one optional attribute,
+  `profile_env_placeholder`. It is unset by default, which keeps the old behaviour.
+- **Defaults:** none changed.
+- **Dependencies:** the `broker` extra (and so `all`) gains the upper bound `opentelemetry-api<1.46`.
+- **Connection URLs:** a written-out login no longer carries `protocol`, `resource` or `get_source_fn` in its URL
+  query. Nothing in dag-tools read them there. A Postgres source or destination written with them was refused before
+  it connected, and now connects. No asset key moves.
 
 ### Added
 
