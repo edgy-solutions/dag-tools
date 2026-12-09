@@ -68,6 +68,7 @@ from dag_tools.contract_mapping.mapping import (
     ordering_literal_kind,
     validate_where,
 )
+from dag_tools.utils.isotime import parse_iso_datetime
 
 OPS = WHERE_OPS
 Op = Literal[WHERE_OPS]  # type: ignore[valid-type]  # derived from one place
@@ -189,7 +190,7 @@ class RowFilter(BaseModel):
 def _bound(value: Any) -> Any:
     if isinstance(value, str):
         kind = ordering_literal_kind(value, "an ordering literal")
-        return date.fromisoformat(value) if kind == "date" else datetime.fromisoformat(value)
+        return date.fromisoformat(value) if kind == "date" else parse_iso_datetime(value)
     return value
 
 

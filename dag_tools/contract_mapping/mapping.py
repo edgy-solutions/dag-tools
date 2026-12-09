@@ -28,6 +28,8 @@ from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from dag_tools.utils.isotime import parse_iso_datetime
+
 #: What a transform does, and what it needs. The plan validates arguments
 #: against this table so an unknown transform, or a known one missing its
 #: argument, fails the component load rather than rendering a broken model.
@@ -112,7 +114,7 @@ def ordering_literal_kind(value: Any, who: str) -> str:
     except ValueError:
         pass
     try:
-        datetime.fromisoformat(value)
+        parse_iso_datetime(value)
         return "datetime"
     except ValueError:
         raise ValueError(
