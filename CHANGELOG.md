@@ -51,6 +51,12 @@ it back are named.
 - No signature or export changed. The new `lance` extra is an addition; the only default-like change is the pylance
   range above.
 
+### Removed
+
+- `docs/NEXT-AT-WORK.md`, a stale working note, and the project-specific names in two test fixtures and in the usage
+  example of `scripts/diagnose_unadvertised_assets.py`. The fixtures now use generic names and assert the same shapes.
+  These files ship only in the sdist; the wheel never held them. No signature, export or default changed.
+
 ### Fixed
 
 - **On Python 3.10, an ISO timestamp ending in `Z` was refused** in a contract mapping's timestamp column, its
