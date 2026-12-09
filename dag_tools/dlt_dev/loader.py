@@ -153,6 +153,7 @@ def build_runnables_from_defs(
         ),
         declared_sources=declared_sources or sources,
         reference=attrs.pop("query_callback", None),
+        kind_label=resolve_source_kind(source_config).sql_refusal_label,
     )
 
     # Anything that is not a DltAssetGroupConfig field is component
@@ -179,6 +180,7 @@ def build_runnables_from_defs(
 
 def _has_reference(attributes: Dict[str, Any]) -> bool:
     from dag_tools.components.dlt_pipeline.connections import is_reference
+    from dag_tools.components.dlt_pipeline.lance_upstream import is_component_upstream
     from dag_tools.components.dlt_pipeline.upstream import is_upstream
 
     source = attributes.get("source_config") or {}
@@ -187,6 +189,7 @@ def _has_reference(attributes: Dict[str, Any]) -> bool:
         # only {component, name} names another file. io_manager has no other meaning.
         is_reference(source.get("connection"))
         or is_upstream(source.get("upstream"))
+        or (source.get("type") == "lance" and is_component_upstream(source.get("upstream")))
         or "io_manager" in (attributes.get("dest_config") or {})
     )
 
@@ -228,12 +231,18 @@ def all_env_vars(path: str, defs_root: Optional[str] = None) -> List[str]:
     context = DevContext(find_defs_root(path, defs_root))
     # Listing variables must work with none set, so an upstream stage is read, not built:
     # its file's templates and its destination's references are what this file needs.
+    from dag_tools.components.dlt_pipeline.lance_upstream import is_component_upstream
     from dag_tools.components.dlt_pipeline.upstream import is_upstream
 
     source = dict(attributes.get("source_config") or {})
     extra: List[Any] = []
     ref = source.pop("upstream", None)
-    if is_upstream(ref):
+    if source.get("type") == "lance" and is_component_upstream(ref):
+        try:
+            extra.append(getattr(context.load_component(ref["component"]), "destination", {}))
+        except (ValueError, AttributeError) as error:
+            raise DefsError(f"{path}: {error}") from error
+    elif is_upstream(ref):
         from dag_tools.components.dlt_pipeline.connections import resolve_destination_io_manager
 
         try:

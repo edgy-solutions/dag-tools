@@ -8,6 +8,9 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 from dagster import AssetKey
 
 MIN_SEGMENTS = 3
+#: A lance source reads datasets, whose keys the document-tables component writes as
+#: ``<prefix>/<table>``: a database is not part of them.
+LANCE_MIN_SEGMENTS = 2
 
 
 def pipeline_sources(
@@ -48,7 +51,14 @@ def pipeline_sources(
                 f"non-empty string"
             )
         key = AssetKey.from_user_string(entry)
-        if len(key.path) < MIN_SEGMENTS:
+        if (source_config or {}).get("type") == "lance":
+            if len(key.path) < LANCE_MIN_SEGMENTS:
+                raise ValueError(
+                    f"pipeline '{pipeline_key}': source_keys entry {entry!r} has "
+                    f"{len(key.path)} segment(s); a lance source needs at least "
+                    f"{LANCE_MIN_SEGMENTS} (schema/dataset)"
+                )
+        elif len(key.path) < MIN_SEGMENTS:
             raise ValueError(
                 f"pipeline '{pipeline_key}': source_keys entry {entry!r} has "
                 f"{len(key.path)} segment(s); a key needs at least {MIN_SEGMENTS} "

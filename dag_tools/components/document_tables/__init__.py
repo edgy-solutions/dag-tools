@@ -4,6 +4,7 @@ from dag_tools.components.document_tables.component import (
     build_document_tables_defs,
     partition_key_for,
     pool_for,
+    resolve_destination,
 )
 from dag_tools.components.document_tables.schema import (
     ChecksBlock,
@@ -26,4 +27,5 @@ __all__ = [
     "build_document_tables_defs",
     "partition_key_for",
     "pool_for",
+    "resolve_destination",
 ]

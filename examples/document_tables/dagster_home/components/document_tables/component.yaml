@@ -50,7 +50,13 @@ attributes:
 
   maintenance:
     older_than_days: 7
-    # cron: "0 3 * * 0"   # a schedule for the maintenance job, also STOPPED
+    # Keep a scalar index on the column a downstream incremental read filters by,
+    # so that read does not scan every fragment.
+    index_columns: [ingested_at]
+    # A daily schedule for the maintenance job (compaction, index folding, old
+    # versions). It starts STOPPED, like every schedule here: turn it on in the UI.
+    # Without it, each ingest's small fragments and unindexed rows pile up.
+    cron: "0 3 * * *"
 
   # Runs writing to one destination at once. Keep it at 1 unless the
   # destination's store has been shown to commit concurrent writers safely

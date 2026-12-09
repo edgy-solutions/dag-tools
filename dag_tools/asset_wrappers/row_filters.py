@@ -426,6 +426,7 @@ def callback_for(
     source_description: str,
     declared_sources: Optional[List[str]] = None,
     reference: Optional[str] = None,
+    kind_label: Optional[str] = None,
 ) -> Optional[Callable]:
     """Parse a pipeline's ``row_filters`` and return its query callback.
 
@@ -442,12 +443,20 @@ def callback_for(
     ``reference`` is a pipeline's ``query_callback``, ``"package.module:attr"``.
     It is resolved here, at load, and runs AFTER the row filters, receiving
     the filtered query. The returned callback always takes four parameters.
+
+    ``kind_label`` names a source kind that has its own refusal wording (``lance``).
     """
     filters = parse_row_filters(pipeline, raw or {}, declared_sources or sources)
     if not filters and reference is None:
         return None
     if not builds_sql_query:
         field = "row_filters" if filters else "query_callback"
+        if kind_label:
+            raise ValueError(
+                f"pipeline '{pipeline}': {field} cannot apply to a {kind_label} source: "
+                f"it builds no SQL query to filter, so `pipelines.{pipeline}.{field}` "
+                f"would be ignored. Remove it."
+            )
         raise ValueError(
             f"pipeline '{pipeline}': {field} is set, but this source "
             f"({source_description}) does not build a SQL query to filter; "

@@ -154,7 +154,9 @@ def test_the_shipped_example_loads(example):
     assert {j.name for j in defs.jobs} >= {f"{NAME}_ingest", f"{NAME}_maintenance"}
     sensor = defs.get_sensor_def(f"{NAME}_discovery")
     assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
-    assert not defs.schedules
+    sched = defs.get_schedule_def(f"{NAME}_maintenance_schedule")
+    assert sched.default_status == dg.DefaultScheduleStatus.STOPPED
+    assert sched.cron_schedule == "0 3 * * *"
 
 
 def test_a_cron_adds_a_stopped_maintenance_schedule(example):
@@ -270,6 +272,29 @@ def test_allow_empty_naming_an_unknown_table_fails_the_load(example):
         build_component_defs(example)
     text = _chain_text(ei.value)
     assert "no_such_table" in text and "allow_empty" in text
+
+
+def test_an_index_column_no_table_has_fails_the_load_naming_it_and_the_tables(example):
+    _rewrite(example, lambda a: a["maintenance"].update(index_columns=["no_such_column"]))
+    with pytest.raises(Exception) as ei:
+        build_component_defs(example)
+    text = _chain_text(ei.value)
+    assert "no_such_column" in text and "index_columns" in text and syn.TABLES[0] in text
+
+
+def test_source_bundle_is_accepted_as_an_index_column(example):
+    _rewrite(example, lambda a: a["maintenance"].update(index_columns=["source_bundle", "ingested_at"]))
+    assert _load(example).get_job_def(f"{NAME}_maintenance")
+
+
+def test_the_maintenance_job_builds_the_configured_index(example):
+    defs = _load(example)
+    with dg.instance_for_test() as instance:
+        assert _run(defs, instance, "2026-03_depot-a").success
+        assert defs.get_job_def(f"{NAME}_maintenance").execute_in_process(instance=instance).success
+    table = syn.TABLES[0]
+    ds = lance.dataset(str(_output(example) / f"{table}.lance"))
+    assert ["ingested_at"] in [list(i.field_names) for i in ds.describe_indices()]
 
 
 # --- 5. the sensor -----------------------------------------------------------

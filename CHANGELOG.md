@@ -12,6 +12,29 @@ it back are named.
 
 ## Unreleased
 
+### Added
+
+- A `lance` dlt source kind: `source_config: {type: lance, upstream: {component: ...}}` (or `uri`) reads
+  `<table>.lance` datasets, such as those a `DocumentTablesComponent` writes, as Arrow batches. Cursors are pushed into
+  the scanner filter; blob columns load only through the new pipeline key `include_blobs`; `lance/version` and
+  `lance/rows_read` go on each materialization, plus `lance/cursor_index` (`used`, `not used` or `unknown`) when a cursor
+  filter was pushed down. Lance assets carry no automation condition. New `DocumentTablesComponent` key
+  `maintenance.index_columns` (default empty, no default changed): extra columns to keep a BTREE index on; the maintenance
+  summary gains `<column>_index`. New export `ensure_scalar_index` in `dag_tools.documents.lance_writer`
+  (`ensure_bundle_index` unchanged); `LanceWriter.maintain` gains keyword `index_columns` (signature change, additive).
+  A pipeline reading a cursor from an upstream that does not index the cursor column, or has no `maintenance.cron`,
+  logs a WARNING at load. **Default changed relative to dlt, for this one case:** with an `upstream`, an incremental on
+  the writer's stamp column (`ingested_at`) defaults to `range_start: open`, and an explicit `closed` there is a new load
+  refusal (a ValueError naming the pipeline and `hints.<table>.incremental.range_start`). A `table_config.<table>.cursor`
+  on the stamp gets the same `open` default (it cannot spell `closed`); a standalone lance source and any
+  other cursor column keep dlt's `closed`. New export `INGESTED_AT_COLUMN` in `dag_tools.documents.mapping`; no signature
+  change. The shipped example indexes `ingested_at` and has a daily, STOPPED maintenance schedule.
+  Changed signatures and exports: `callback_for` gained `kind_label`; `CustomDagsterDltTranslator.__init__` gained
+  `automation` (default `True`); `DltAssetGroupConfig` gained `include_blobs` (default empty); `SourceKind` gained
+  `eager_automation` (default `True`), `sql_refusal_label` and `accepts_include_blobs` (default `False`);
+  `resolve_destination` is a new export of `dag_tools.components.document_tables`; `_units_from_mapping` is a new
+  private helper in `dlt_assets_parsing`. No existing default changed; every existing caller behaves as before.
+
 ### Fixed
 
 - A written-out `filesystem` login with no AWS or Azure keys raised `TypeError: Cannot instantiate typing.Union`

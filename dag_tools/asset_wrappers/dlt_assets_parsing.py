@@ -427,6 +427,7 @@ def instantiate_assets(
         kinds=kinds,
         destination=dlt_pipeline.destination,
         source_creds=base["creds"],
+        automation=run_kind.eager_automation,
     )
 
     # The op name is DERIVED, not copied. ``DltAssetGroupConfig.name`` is
@@ -556,6 +557,29 @@ def _prepare_units(
             }
         }
 
+    return specs, _units_from_mapping(
+        mapping, dest_config, config, default_pipeline_kwargs,
+        staging=staging, staging_config=staging_config,
+        destination_override=destination_override,
+    )
+
+
+def _units_from_mapping(
+    mapping: Dict[str, Any],
+    dest_config: Dict[str, Any],
+    config: DltAssetGroupConfig,
+    default_pipeline_kwargs: Dict[str, Any],
+    staging: Optional[Any] = None,
+    staging_config: Optional[Dict[str, Any]] = None,
+    destination_override: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """One unit per ``mapping[database][schema]``: its destination, pipeline and names.
+
+    The tail of ``_prepare_units``, lifted out unchanged so a source kind that builds
+    its own ``mapping`` (``lance``) resolves the destination, the destination schema
+    and the pipeline name exactly as the legacy path does. ``dest_config`` and
+    ``staging_config`` arrive with their env references already resolved.
+    """
     kinds: List[str] = []
     config_to_credentials(dest_config, kinds)
 
@@ -618,7 +642,21 @@ def _prepare_units(
                 "default_pipeline_kwargs": default_pipeline_kwargs,
             })
 
-    return specs, units
+    return units
+
+
+def _refuse_blobs_for_other_kinds(kind: Any, config: DltAssetGroupConfig) -> None:
+    """``include_blobs`` means something only to a kind that reads blob columns.
+
+    On any other kind it would be a silent no-op, and the YAML would read as if a
+    blob column were being loaded.
+    """
+    if getattr(config, "include_blobs", None) and not kind.accepts_include_blobs:
+        raise ValueError(
+            f"pipeline {config.name!r}: include_blobs names {sorted(config.include_blobs)}, "
+            "but only a lance source reads blob columns; an ignored field is a trap. "
+            "Remove it."
+        )
 
 
 def build_dlt_runnables(
@@ -640,6 +678,7 @@ def build_dlt_runnables(
     """
     kind = resolve_source_kind(source_config)
     kind.validate(source_config)
+    _refuse_blobs_for_other_kinds(kind, config)
     _specs, units = kind.prepare_units(
         sources, source_config, dest_config, config,
         staging=staging, staging_config=staging_config,
@@ -689,6 +728,7 @@ def create_dlt_assets(
             "table_prefix is set, but this source's kind does not read it "
             f"(type {source_config.get('type')!r}); an ignored field is a trap. Remove it."
         )
+    _refuse_blobs_for_other_kinds(kind, config)
     kind.validate_group(config)
     specs, units = kind.prepare_units(
         sources, source_config, dest_config, config,

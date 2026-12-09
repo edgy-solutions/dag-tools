@@ -138,6 +138,13 @@ class MaintenanceBlock(BaseModel):
     retain_versions: Optional[int] = Field(default=None, ge=1, description="Versions kept regardless of age.")
     cron: Optional[str] = Field(default=None, description="A schedule for the maintenance job; it starts STOPPED.")
     default_status: str = Field(default="STOPPED")
+    index_columns: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns to keep a BTREE scalar index on, in every table that has the column, besides "
+            "source_bundle (always indexed). A downstream incremental cursor column belongs here."
+        ),
+    )
 
     @field_validator("default_status")
     @classmethod

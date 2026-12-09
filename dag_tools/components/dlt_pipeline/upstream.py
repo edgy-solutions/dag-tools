@@ -205,5 +205,13 @@ def resolve_references(
     ``dagtools dlt`` both call this, so a local run resolves exactly what the deployment does.
     """
     dest_config, pipelines = resolve_destination_io_manager(dest_config, pipelines, context)
-    upstream_source, upstream_keys = resolve_upstream(source_config, pipelines, context)
+    from dag_tools.components.dlt_pipeline.lance_upstream import is_lance, resolve_lance_upstream
+
+    if is_lance(source_config) and "upstream" in source_config:
+        # A lance source reads the Lance tables a DocumentTablesComponent wrote, not a dlt stage.
+        upstream_source, upstream_keys, pipelines = resolve_lance_upstream(
+            source_config, pipelines, context
+        )
+    else:
+        upstream_source, upstream_keys = resolve_upstream(source_config, pipelines, context)
     return resolve_source_connection(upstream_source, context), dest_config, pipelines, upstream_keys
