@@ -89,12 +89,12 @@ def _reset(monkeypatch):
 
 def test_one_hook_produces_a_complete_ticket():
     """mesh_uri() is the only thing a foreign manager has to write."""
-    ticket = ForeignArrowManager().physical_coordinates(["vdspc_axi", "dbo", "board_mapping"])
+    ticket = ForeignArrowManager().physical_coordinates(["sales_db", "dbo", "orders"])
 
     assert ticket["source_type"] == "s3_parquet"
-    assert ticket["physical_uri"] == "s3://staging/vdspc_axi/dbo/board_mapping/"
+    assert ticket["physical_uri"] == "s3://staging/sales_db/dbo/orders/"
     assert ticket["mode"] == "mint-sts"
-    assert ticket["scope"] == {"bucket": "staging", "prefix": "vdspc_axi/dbo/board_mapping"}
+    assert ticket["scope"] == {"bucket": "staging", "prefix": "sales_db/dbo/orders"}
 
 
 def test_the_mixin_offers_no_way_to_supply_credentials():
@@ -118,8 +118,8 @@ def test_unknown_source_type_is_refused_at_the_producer():
 # ── the whole path, which is the point ─────────────────────────────────────
 
 def test_foreign_manager_reaches_a_minted_credential():
-    urn = "urn:li:dataset:(urn:li:dataPlatform:s3,staging.vdspc_axi/dbo/board_mapping,PROD)"
-    record = _Record(["vdspc_axi", "dbo", "board_mapping"])
+    urn = "urn:li:dataset:(urn:li:dataPlatform:s3,staging.sales_db/dbo/orders,PROD)"
+    record = _Record(["sales_db", "dbo", "orders"])
 
     info = broker._build_asset_info_from_record(record, io_manager=ForeignArrowManager())
     broker.LOCAL_ASSETS[urn] = info
@@ -130,7 +130,7 @@ def test_foreign_manager_reaches_a_minted_credential():
     policy = json.loads(_FakeSTS.last_call["Policy"])
     get_stmt = next(s for s in policy["Statement"] if s["Action"] == ["s3:GetObject"])
     assert get_stmt["Resource"] == [
-        "arn:aws:s3:::staging/vdspc_axi/dbo/board_mapping/*"
+        "arn:aws:s3:::staging/sales_db/dbo/orders/*"
     ], "the minted credential is not confined to this foreign manager's asset"
 
 

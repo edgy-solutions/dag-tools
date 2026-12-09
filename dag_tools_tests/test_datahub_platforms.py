@@ -338,10 +338,10 @@ def test_the_original_dlt_convention_is_unchanged():
         asset_keys_to_dataset_urn_converter as to_urn,
     )
 
-    key = ["dlt", "minio-svc", "staging", "vdspc_axi", "dbo", "board_mapping"]
+    key = ["dlt", "minio-svc", "staging", "sales_db", "dbo", "orders"]
     assert to_urn(key, platform="s3").urn() == (
         "urn:li:dataset:(urn:li:dataPlatform:s3,"
-        "minio-svc.staging/vdspc_axi/dbo/board_mapping,PROD)"
+        "minio-svc.staging/sales_db/dbo/orders,PROD)"
     )
 
 

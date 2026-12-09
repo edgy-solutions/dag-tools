@@ -6,7 +6,7 @@ importable Definitions:
 
     kubectl cp scripts/diagnose_unadvertised_assets.py <ns>/<broker-pod>:/tmp/d.py
     kubectl exec -n <ns> <broker-pod> -- python /tmp/d.py
-    kubectl exec -n <ns> <broker-pod> -- python /tmp/d.py board_mapping   # filter
+    kubectl exec -n <ns> <broker-pod> -- python /tmp/d.py orders   # filter
 
 A `dagster`-platform URN is not a misspelling of the `s3` one. It is what the
 broker falls back to when it cannot establish a PHYSICAL identity, and it means
@@ -131,4 +131,4 @@ for r, n in sorted(reasons.items(), key=lambda kv: -kv[1]):
 
 if not needle and reasons:
     print("\nRe-run with an asset-name substring for the per-asset detail, e.g.")
-    print("   python /tmp/d.py board_mapping")
+    print("   python /tmp/d.py orders")
