@@ -16,16 +16,24 @@ it back are named.
 
 - **Python 3.10 is now tested, not only declared.** `requires-python` has said `>=3.10` all along, but CI's blocking
   matrix started at 3.11, and three tests that read `pyproject.toml` with `tomllib` failed on 3.10 unseen. The blocking
-  matrix is now 3.10, 3.11 and 3.12; those tests fall back to `tomli` (a new `dev` dependency below 3.11). The library
-  code was already 3.10-clean.
-- **The `documents` extra pins pylance to `>=14.0.3,<16`** (was `>=0.20`). The 3.10 CI entry installs exactly 14.0.3,
-  so the floor is tested; 15.0.0 is the newest tested. An environment holding pylance older than 14.0.3 or 16 and
-  later no longer resolves with this extra: pin `edgy-dag-tools[documents]` below 0.24 to keep it.
+  matrix is now 3.10, 3.11 and 3.12; those tests fall back to `tomli` (a new `dev` dependency below 3.11). The first 3.10
+  run found one library fault, listed under Fixed.
+- **pylance has its own extra, `lance`, pinned to `>=14.0.3,<16`** (was `>=0.20` inside `documents`). `lance`
+  holds pylance and pyarrow, which is all that reading Lance datasets needs; `documents` now pulls it in as
+  `edgy-dag-tools[lance]`, so `pip install "edgy-dag-tools[documents]"` installs what it did before. The 3.10 CI entry
+  installs exactly 14.0.3, so the floor is tested; 15.0.0 is the newest tested. An environment holding pylance older
+  than 14.0.3, or 16 and later, no longer resolves with either extra: pin `edgy-dag-tools` below 0.24 to keep it.
   `test_python_floor_in_ci.py` fails if the floors in `pyproject.toml` and the CI matrix drift apart.
-- No signature or export changed. The only default-like change is the pylance range above.
+- No signature or export changed. The new `lance` extra is an addition; the only default-like change is the pylance
+  range above.
 
 ### Fixed
 
+- **On Python 3.10, an ISO timestamp ending in `Z` was refused** in a contract mapping's timestamp column, its
+  ordering literals, and a dlt pipeline's `row_filters` literal. Python 3.11's `datetime.fromisoformat` accepts the `Z`;
+  3.10's does not, and CI had never run 3.10. All four parses now go through `dag_tools.utils.isotime.parse_iso_datetime`,
+  which reads a trailing `Z` as UTC on every Python. Behaviour on 3.11+ is unchanged. One new module; no existing
+  signature, export or default changed.
 - A written-out `filesystem` login with no AWS or Azure keys raised `TypeError: Cannot instantiate typing.Union`
   (dlt's `FileSystemCredentials` is a Union, not a class). A local path (`file://` or plain) now loads with no
   credentials: the destination and the `filesystem` source get `credentials=None`. No signature, export or default

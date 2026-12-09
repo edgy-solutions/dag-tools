@@ -3,7 +3,7 @@
 An untested floor is how Python 3.10 broke unseen: pyproject declared
 ``>=3.10`` while CI's blocking matrix started at 3.11, so three tests that
 import ``tomllib`` failed on 3.10 and nobody saw it. The same holds for the
-``documents`` extra's pylance floor. The oldest matrix entry installs both
+``lance`` extra's pylance floor. The oldest matrix entry installs both
 floors; these tests keep pyproject and ``.github/workflows/test.yml`` in step.
 """
 
@@ -66,11 +66,11 @@ def _matrix_pylance(matrix: dict, python: str) -> str | None:
 
 
 def _pylance_floor(extras: dict) -> str:
-    for req in extras["documents"]:
+    for req in extras["lance"]:
         m = re.match(r"pylance\s*>=\s*([\d.]+)", req)
         if m:
             return m.group(1)
-    raise AssertionError("documents extra has no pylance lower bound")
+    raise AssertionError("lance extra has no pylance lower bound")
 
 
 def test_requires_python_floor_is_the_oldest_blocking_python():
@@ -96,6 +96,13 @@ def test_control_mismatched_example_reads_as_unequal():
         "python": ["3.11", "3.10"],
         "include": [{"python": "3.10", "pylance": "14.0.2"}],
     }
-    extras = {"documents": ["pylance>=14.0.3,<16"]}
+    extras = {"lance": ["pylance>=14.0.3,<16"]}
     assert _python_floor(">=3.9,<3.15") != _min_python(matrix)
     assert _matrix_pylance(matrix, _min_python(matrix)) != _pylance_floor(extras)
+
+
+def test_documents_takes_pylance_only_through_the_lance_extra():
+    """One pin: `documents` names the `lance` extra and no pylance of its own."""
+    extras = _pyproject()["project"]["optional-dependencies"]
+    assert "edgy-dag-tools[lance]" in extras["documents"]
+    assert not [r for r in extras["documents"] if r.startswith("pylance")]

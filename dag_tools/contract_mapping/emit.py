@@ -40,6 +40,7 @@ from dag_tools.contract_mapping.plan import (
     PlannedFilter,
     PlannedTest,
 )
+from dag_tools.utils.isotime import parse_iso_datetime
 
 
 class RenderError(Exception):
@@ -95,7 +96,7 @@ def _coerce_timestamp(value: Any, where: str, assume_utc: bool) -> datetime:
         )
     elif isinstance(value, str):
         try:
-            parsed = datetime.fromisoformat(value.strip())
+            parsed = parse_iso_datetime(value.strip())
         except ValueError as exc:
             raise CoercionError(
                 f"{where}: {value!r} is not an ISO-8601 timestamp"
@@ -396,7 +397,7 @@ def _ordering_operand(value: Any, literal: Any, where: str) -> Any:
             return literal
     elif isinstance(value, datetime):
         if kind == "datetime":
-            parsed = datetime.fromisoformat(literal)
+            parsed = parse_iso_datetime(literal)
         else:
             parsed = datetime.combine(date.fromisoformat(literal), time.min)
         if (parsed.tzinfo is None) != (value.tzinfo is None):
