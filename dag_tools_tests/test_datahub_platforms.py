@@ -332,7 +332,7 @@ def test_key_urn_and_path_agree_for_a_location_encoding_key():
 
 
 def test_the_original_dlt_convention_is_unchanged():
-    """Regression guard for the shape that already works in production:
+    """Regression guard for the original shape:
     dlt/<instance>/<bucket>/<path> -> <instance>.<bucket>/<path>."""
     from dag_tools.components.datahub_lineage.component import (
         asset_keys_to_dataset_urn_converter as to_urn,
