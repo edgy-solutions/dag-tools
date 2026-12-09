@@ -422,6 +422,22 @@ def test_a_zip_below_the_floor_is_not_discovered_and_the_skip_names_the_count(ex
         assert "1 below min_bundle_bytes" in skip.skip_message
 
 
+def test_a_tick_that_requests_runs_names_the_skipped_count(example, monkeypatch):
+    _plant_zips(example)
+    _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=100))
+    defs = _load(example)
+    sensor = defs.get_sensor_def(f"{NAME}_discovery")
+    said: list = []
+    with dg.instance_for_test() as instance:
+        context = dg.build_sensor_context(instance=instance)
+        monkeypatch.setattr(context.log, "info", lambda msg, *a, **k: said.append(str(msg)))
+        out = sensor(context)
+        assert isinstance(out, dg.SensorResult) and out.run_requests
+    tick = [m for m in said if "this tick" in m]
+    assert len(tick) == 1, tick
+    assert "1 below min_bundle_bytes not requested" in tick[0]
+
+
 def test_a_bundle_rewritten_to_reach_the_floor_is_discovered_on_a_later_tick(example):
     _plant_zips(example)
     _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=100))

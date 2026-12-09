@@ -520,7 +520,8 @@ def build_discovery_sensor(plan: _Plan, job_def: Any) -> Any:
         batch = new[: d.max_new_partitions_per_tick]
         context.log.info(
             f"document_tables: {len(new)} new bundle(s); requesting {len(batch)} this tick "
-            f"({above} file(s) above the bundle depth are not bundles)"
+            f"({small} below min_bundle_bytes not requested; "
+            f"{above} file(s) above the bundle depth are not bundles)"
         )
         return SensorResult(
             run_requests=[

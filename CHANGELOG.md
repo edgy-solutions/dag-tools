@@ -15,7 +15,7 @@ it back are named.
 ### Added
 
 - New key `discovery.min_bundle_bytes` on `DocumentTablesComponent`: the discovery sensor skips a bundle whose listed
-  size is below it (an empty zip is 22 bytes; a placeholder or a local file still being copied may list as zero bytes), logs the count, and lists
+  size is below it (an empty zip is 22 bytes; a placeholder or a local file still being copied may list as zero bytes); the tick message and the skip reason both count them, and it lists
   the bundle again each tick. A bundle of unknown size is never skipped. Default 0, so no default changed;
   `DiscoveryBlock` gains a field; no signature or export changed.
 - A `lance` dlt source kind: `source_config: {type: lance, upstream: {component: ...}}` (or `uri`) reads
