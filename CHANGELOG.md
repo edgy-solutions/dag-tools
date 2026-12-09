@@ -51,6 +51,10 @@ it back are named.
 - No signature or export changed. The new `lance` extra is an addition; the only default-like change is the pylance
   range above.
 
+### Cleanup
+
+- Cleanup. No signature, export or default changed.
+
 ### Fixed
 
 - **On Python 3.10, an ISO timestamp ending in `Z` was refused** in a contract mapping's timestamp column, its
