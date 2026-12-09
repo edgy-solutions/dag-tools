@@ -5,7 +5,7 @@ record batches (never the whole table). A column the dataset stores as a blob is
 unless the pipeline's ``include_blobs`` names it, and then it loads as bytes.
 
 No module-level ``from __future__ import annotations``: dlt inspects resource signatures.
-``lance`` (pylance) is imported lazily; without it the load fails naming the ``documents`` extra.
+``lance`` (pylance) is imported lazily; without it the load fails naming the ``lance`` extra.
 """
 import logging
 import re
@@ -38,10 +38,10 @@ _ROW_ID = "_rowid"
 def _lance() -> Any:
     try:
         import lance
-    except ImportError as error:  # pragma: no cover - depends on the install
+    except ImportError as error:
         raise ValueError(
-            "source_config.type is 'lance', which needs pylance: install the `documents` extra "
-            "(`pip install dag-tools[documents]`)"
+            "source_config.type is 'lance', which needs pylance: install the `lance` extra "
+            "(`pip install \"edgy-dag-tools[lance]\"`)"
         ) from error
     return lance
 

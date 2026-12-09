@@ -46,7 +46,8 @@ it back are named.
   `edgy-dag-tools[lance]`, so `pip install "edgy-dag-tools[documents]"` installs what it did before. The 3.10 CI entry
   installs exactly 14.0.3, so the floor is tested; 15.0.0 is the newest tested. An environment holding pylance older
   than 14.0.3, or 16 and later, no longer resolves with either extra: pin `edgy-dag-tools` below 0.24 to keep it.
-  `test_python_floor_in_ci.py` fails if the floors in `pyproject.toml` and the CI matrix drift apart.
+  `test_python_floor_in_ci.py` fails if the floors in `pyproject.toml` and the CI matrix drift apart. A `type: lance`
+  source loaded without pylance fails naming `edgy-dag-tools[lance]`.
 - No signature or export changed. The new `lance` extra is an addition; the only default-like change is the pylance
   range above.
 

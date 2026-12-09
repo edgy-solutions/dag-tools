@@ -345,7 +345,7 @@ def test_a_missing_dataset_fails_the_run_naming_the_path_and_the_key(depot: Depo
     assert "loads.lance" in text and "source_config.uri" in text
 
 
-def test_a_missing_pylance_names_the_documents_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_missing_pylance_names_the_lance_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 
     real = builtins.__import__
@@ -356,8 +356,11 @@ def test_a_missing_pylance_names_the_documents_extra(monkeypatch: pytest.MonkeyP
         return real(name, *a, **k)
 
     monkeypatch.setattr(builtins, "__import__", refuse)
-    with pytest.raises(Exception, match="documents"):
+    with pytest.raises(ValueError) as caught:
         lance_kind._lance()
+    # The distribution is edgy-dag-tools and the extra is lance; "dag-tools[documents]" sent readers astray.
+    assert 'pip install "edgy-dag-tools[lance]"' in str(caught.value)
+    assert "documents" not in str(caught.value)
 
 
 @pytest.mark.skipif(HAS_BUILD_DEFS, reason="older Dagster only")
