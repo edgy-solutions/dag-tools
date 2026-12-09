@@ -35,10 +35,15 @@ jobs:
         # future bump reintroduces the sqlglot conflict, this job fails
         # at install rather than quietly dropping one integration.
         #
-        # Python is 3.11/3.12, not the full >=3.10,<3.15 range: connectorx
+        # Python is 3.10-3.12, not the full >=3.10,<3.15 range: connectorx
         # and restate-sdk lag on 3.13 wheels, so a 3.13 leg would fail on
         # packaging rather than on this code.
-        python: ["3.11", "3.12"]
+        python: ["3.10", "3.11", "3.12"]
+        include:
+          # The oldest entry also tests the oldest pylance the documents
+          # extra allows (test_python_floor_in_ci.py keeps them in step).
+          - python: "3.10"
+            pylance: "14.0.3"
 
     steps:
       - name: Checkout
@@ -74,6 +79,10 @@ jobs:
       # with a constraints file.
       - name: Install package with all extras
         run: uv pip install -e ".[all]"
+
+      - name: Install the floor pylance
+        if: matrix.pylance
+        run: uv pip install "pylance==${{ matrix.pylance }}"
 
       - name: Show resolved versions
         run: |

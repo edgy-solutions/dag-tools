@@ -202,7 +202,8 @@ def test_control_the_old_shape_raised_on_that_same_credential():
     creds = AwsCredentials()
     with pytest.raises(TypeError) as exc:
         re.search(r"[^:]*://([^\.]*)\..*", creds.endpoint_url)
-    assert "NoneType" in str(exc.value)
+    # 3.11+ appends ", got 'NoneType'"; 3.10 stops before it.
+    assert "expected string or bytes-like object" in str(exc.value)
 
 
 def test_an_s3_compatible_endpoint_still_prefixes_the_asset_keys():

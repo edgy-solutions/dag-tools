@@ -305,6 +305,16 @@ broker = [
     # connectorx (the client's read path) cannot run CREATE ROLE.
     "psycopg2-binary>=2.9",
 ]
+# Reading Lance datasets as a dlt source (`source_config.type: lance`)
+# needs only pylance; `documents` pulls this in for writing them. pylance
+# is imported only when a lance source or writer runs, so the base
+# install never needs it.
+lance = [
+    # The floor is the oldest version CI tests (the py3.10 matrix entry
+    # installs it); the upper bound is the newest major tested.
+    "pylance>=14.0.3,<16",
+    "pyarrow>=14",
+]
 documents = [
     # dag_tools.documents + DocumentTablesComponent: documents to tables.
     # lxml evaluates the mapping's XPath, pylance writes the tables,
@@ -314,7 +324,8 @@ documents = [
     "lxml>=5.0",
     # jmespath evaluates the expressions of a `format: json` mapping.
     "jmespath>=1.0",
-    "pylance>=0.20",
+    # pylance, through the `lance` extra below: one pin for both.
+    "edgy-dag-tools[lance]",
     "Pillow>=10.0",
     "boto3>=1.34",
     "pyarrow>=14",
@@ -331,6 +342,7 @@ dev = [
     "moto[s3]>=5",
     # Postgres binaries for the dlt write-then-read test
     "pgserver",
+    "tomli>=2; python_version < '3.11'",
 ]
 # Everything, and it installs. This used to fail with a resolver error
 # because the datahub pin and dagster-dbt disagreed about sqlglot -- see
