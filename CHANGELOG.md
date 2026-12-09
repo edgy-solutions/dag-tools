@@ -10,7 +10,33 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.24.0 — 2026-12-08
+
+Cut at `d327003`, the merge of #211. It carries everything merged since `v0.23.1`: #209, #210 and #211.
+
+- **Signatures:** three gain an argument, all additive; existing calls are unchanged.
+  - `callback_for` gains `kind_label`.
+  - `CustomDagsterDltTranslator.__init__` gains `automation` (default `True`).
+  - `LanceWriter.maintain` gains the keyword `index_columns`.
+- **Exports:** four are new and none is removed.
+  - `ensure_scalar_index` in `dag_tools.documents.lance_writer`
+  - `INGESTED_AT_COLUMN` in `dag_tools.documents.mapping`
+  - `resolve_destination` in `dag_tools.components.document_tables`
+  - `parse_iso_datetime` in `dag_tools.utils.isotime`
+- **Defaults:** no default of an existing export changed. The new `lance` source kind departs from dlt's default in one
+  case: with an `upstream`, an incremental on the writer's stamp column defaults to `range_start: open` (see Added).
+- **Dependencies:**
+  - pylance moves to a new `lance` extra and is pinned to `>=14.0.3,<16` (was `>=0.20`). `documents` pulls that extra
+    in. An environment with pylance outside that range no longer resolves; pin `edgy-dag-tools` below 0.24 to keep it.
+  - `dev` gains `tomli` below Python 3.11.
+- **Python:** 3.10, 3.11 and 3.12 are all tested now. 3.10 was declared before but never run in CI.
+
+**Not verified by anyone.**
+
+- Any dlt destination other than DuckDB. Whole-bundle replacement and nested columns on a real warehouse come from reading dlt's code, not from a run.
+- Lance datasets on object storage as a dlt *source*.
+- Pool enforcement on a real instance for the shared read/write pool.
+- Concurrent Lance commits on an S3-compatible store. Keep `write_concurrency: 1`.
 
 ### Added
 
@@ -48,8 +74,8 @@ it back are named.
   than 14.0.3, or 16 and later, no longer resolves with either extra: pin `edgy-dag-tools` below 0.24 to keep it.
   `test_python_floor_in_ci.py` fails if the floors in `pyproject.toml` and the CI matrix drift apart. A `type: lance`
   source loaded without pylance fails naming `edgy-dag-tools[lance]`.
-- No signature or export changed. The new `lance` extra is an addition; the only default-like change is the pylance
-  range above.
+- The two entries above change no signature or export. The new `lance` extra is an addition; the only default-like
+  change is the pylance range above.
 
 ### Fixed
 
