@@ -74,7 +74,7 @@ from dag_tools.documents.lance_writer import LanceWriter
 from dag_tools.documents.mapping import REJECTS_TABLE, load_mapping
 from dag_tools.documents.sources import BundleRef, BundleSource, open_source
 
-from .schema import DocumentTablesSpec
+from .schema import DestinationBlock, DocumentTablesSpec
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +125,21 @@ def _resolve_local(uri: str, component_dir: Optional[str]) -> str:
     return str(p)
 
 
+def resolve_destination(destination: Any, component_dir: Optional[str]) -> Tuple[str, Dict[str, str]]:
+    """``(uri, storage_options)`` of a destination block, the uri resolved like the writer's.
+
+    The ONE place a component-relative destination becomes the uri the tables are written
+    to. ``_Plan`` uses it, and so does the dlt ``lance`` source kind that reads those
+    tables back, so the reader cannot open a different path from the one written.
+    ``destination`` is the validated block or the mapping the component was given.
+    """
+    block = (
+        destination if isinstance(destination, DestinationBlock)
+        else DestinationBlock.model_validate(destination)
+    )
+    return _resolve_local(block.uri, component_dir), dict(block.storage_options)
+
+
 def _resolve_mapping(mapping: Any, component_dir: Optional[str]) -> Any:
     if isinstance(mapping, dict):
         return mapping
@@ -168,7 +183,9 @@ class _Plan:
         self.mapping_doc = load_mapping(_resolve_mapping(spec.mapping, component_dir))
         self.cm = compile_mapping(self.mapping_doc)
         self.source_uri = _resolve_local(spec.source.uri, component_dir)
-        self.destination_uri = _resolve_local(spec.destination.uri, component_dir)
+        self.destination_uri, self.storage_options = resolve_destination(
+            spec.destination, component_dir
+        )
         # one asset per dataset: a table's own, or the `into` several tables share
         self.tables: List[str] = list(self.cm.dataset_names) + [REJECTS_TABLE]
         unknown = [t for t in spec.checks.allow_empty if t not in self.cm.dataset_names]
@@ -177,10 +194,21 @@ class _Plan:
                 f"checks.allow_empty names tables the mapping does not declare: {unknown}; "
                 f"its tables are {self.cm.dataset_names} (a shared `into` is named once, by that name)"
             )
+        self._check_index_columns(spec.maintenance.index_columns)
         self.prefix = spec.prefix
         self.pool = pool_for(self.destination_uri)
         self.partition_name = f"{spec.name}_bundles"
         self.partitions_def = DynamicPartitionsDefinition(name=self.partition_name)
+
+    def _check_index_columns(self, columns: List[str]) -> None:
+        """Refuse an ``index_columns`` name that no table has; one only some tables have is indexed where present."""
+        have = {t: list(s.names) for t, s in empty_tables(self.cm).items()}
+        unknown = [c for c in columns if not any(c in names for names in have.values())]
+        if unknown:
+            raise ValueError(
+                f"maintenance.index_columns names columns no table has: {unknown}; "
+                f"the tables and their columns are {have}"
+            )
 
     def key(self, table: str) -> AssetKey:
         return AssetKey([*self.prefix, table])
@@ -192,7 +220,7 @@ class _Plan:
         )
 
     def writer(self) -> LanceWriter:
-        return LanceWriter(self.destination_uri, self.spec.destination.storage_options or None)
+        return LanceWriter(self.destination_uri, self.storage_options or None)
 
     # checks ---------------------------------------------------------------
     def check_specs(self) -> List[AssetCheckSpec]:
@@ -507,7 +535,8 @@ def build_maintenance_job(plan: _Plan) -> Any:
     def _maintain(context: OpExecutionContext) -> None:
         _ensure_pool_limit(context.instance, plan.pool, spec.write_concurrency)
         out = plan.writer().maintain(
-            plan.tables, older_than=timedelta(days=m.older_than_days), retain_versions=m.retain_versions
+            plan.tables, older_than=timedelta(days=m.older_than_days), retain_versions=m.retain_versions,
+            index_columns=m.index_columns,
         )
         for table, summary in out.items():
             context.log.info(f"document_tables: maintained {table}: {summary}")
@@ -604,4 +633,5 @@ __all__ = [
     "build_document_tables_defs",
     "partition_key_for",
     "pool_for",
+    "resolve_destination",
 ]

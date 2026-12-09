@@ -473,3 +473,68 @@ def test_a_pylance_without_the_index_api_is_skipped_with_a_note(cm, tree, dest, 
         out = w.maintain(["scans"])
     assert out["scans"]["source_bundle_index"] == "unsupported"
     assert "source_bundle index skipped" in caplog.text
+
+
+# ------------------------------------------------------------------ 9. index_columns
+def _indices_on(ds, column):
+    return [i for i in ds.describe_indices() if list(i.field_names) == [column]]
+
+
+def test_maintain_indexes_a_configured_column_and_folds_it_after_an_ingest(cm, tree, dest):
+    w = LanceWriter(dest)
+    ingest(cm, tree, w, "A")
+    out = w.maintain(["scans"], index_columns=["ingested_at"])["scans"]
+    assert (out["source_bundle_index"], out["ingested_at_index"]) == ("created", "created")
+    assert len(_indices_on(w._open("scans"), "ingested_at")) == 1
+    ingest(cm, tree, w, "B")
+    name = _indices_on(w._open("scans"), "ingested_at")[0].name
+    assert w._open("scans").stats.index_stats(name)["num_unindexed_rows"] > 0
+    out = w.maintain(["scans"], index_columns=["ingested_at"])["scans"]
+    assert (out["source_bundle_index"], out["ingested_at_index"]) == ("updated", "updated")
+    assert w._open("scans").stats.index_stats(name)["num_unindexed_rows"] == 0
+
+
+def test_maintain_folds_the_indices_once_per_table(cm, tree, dest, monkeypatch):
+    w = LanceWriter(dest)
+    ingest(cm, tree, w, "A")
+    w.maintain(["scans"], index_columns=["ingested_at"])
+    ingest(cm, tree, w, "B")
+    optimizer = type(w._open("scans").optimize)
+    real = optimizer.optimize_indices
+    calls = []
+
+    def counting(self, *a, **kw):
+        calls.append(1)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(optimizer, "optimize_indices", counting)
+    w.maintain(["scans"], index_columns=["ingested_at", "source_bundle"])
+    assert len(calls) == 1
+
+
+def test_a_configured_column_the_table_lacks_is_absent(cm, tree, dest):
+    w = LanceWriter(dest)
+    ingest(cm, tree, w, "A")
+    out = w.maintain(["scans"], index_columns=["no_such_column"])["scans"]
+    assert out["no_such_column_index"] == "absent"
+    assert out["source_bundle_index"] == "created"
+
+
+def test_a_configured_column_failure_is_a_warning_and_cleanup_still_runs(cm, tree, dest, monkeypatch, caplog):
+    w = LanceWriter(dest)
+    ingest(cm, tree, w, "A")
+    ingest(cm, tree, w, "A")
+
+    def boom(self, column, *a, **kw):
+        if column == "ingested_at":
+            raise RuntimeError("index build refused")
+        return real(self, column, *a, **kw)
+
+    real = lance.LanceDataset.create_scalar_index
+    monkeypatch.setattr(lance.LanceDataset, "create_scalar_index", boom)
+    with caplog.at_level(logging.WARNING):
+        out = w.maintain(["scans"], older_than=timedelta(0), retain_versions=1, index_columns=["ingested_at"])
+    assert out["scans"]["source_bundle_index"] == "created"
+    assert out["scans"]["ingested_at_index"] == "failed: RuntimeError"
+    assert out["scans"]["old_versions_removed"] > 0
+    assert "ingested_at index not maintained" in caplog.text

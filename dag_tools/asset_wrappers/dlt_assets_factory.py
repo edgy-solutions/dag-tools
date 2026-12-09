@@ -244,6 +244,14 @@ class DltAssetGroupConfig(BaseModel):
             "because an ignored field is a trap."
         ),
     )
+    include_blobs: Dict[str, List[str]] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Lance sources only: per table, the blob columns to read. A blob column "
+            "not named here is left out of the read. Any other source kind refuses "
+            "this key at load rather than ignoring it."
+        ),
+    )
     pool: Optional[str] = PydanticField(
         default=None,
         description=(
@@ -652,7 +660,9 @@ class CustomDagsterDltTranslator(DagsterDltTranslator):
         kinds: Optional[List[str]] = None,
         destination: Any = None,
         source_creds: Any = None,
+        automation: bool = True,
     ) -> None:
+        self.automation = automation
         self.source_keys = source_keys
         self.dest_database = dest_database
         self.dest_schema = dest_schema
@@ -758,7 +768,9 @@ class CustomDagsterDltTranslator(DagsterDltTranslator):
             deps=[AssetKey(deps)],
             kinds=self.kinds,
             metadata=get_datahub_metadata([deps], platform=self.src_platform) if self.src_platform else {},
-            automation_condition=self.policy.to_automation_condition(),
+            automation_condition=(
+                self.policy.to_automation_condition() if self.automation else None
+            ),
         )
 
 

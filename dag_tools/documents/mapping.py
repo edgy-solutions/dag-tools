@@ -32,8 +32,10 @@ LIST_STRUCT = "list<struct>"
 FILE = "file"
 _LIST_RE = re.compile(r"^list<(\w+)>$")
 
+#: The column the writer stamps with one value for every row of a bundle.
+INGESTED_AT_COLUMN = "ingested_at"
 #: Columns the engine adds to every table. A mapping may not declare them.
-SYSTEM_COLUMNS = ("doc_id", "row_id", "source_bundle", "source_file", "publish_period", "ingested_at")
+SYSTEM_COLUMNS = ("doc_id", "row_id", "source_bundle", "source_file", "publish_period", INGESTED_AT_COLUMN)
 #: The table every bad document is written to. A mapping may not declare it.
 REJECTS_TABLE = "_rejects"
 #: Suffixes a ``file`` column emits beside itself.

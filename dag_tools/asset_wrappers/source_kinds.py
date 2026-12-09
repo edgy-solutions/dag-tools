@@ -28,6 +28,17 @@ _NEAR_MISS_CUTOFF = 0.8
 class SourceKind:
     """Interface for one kind of dlt source. Subclass and register."""
 
+    #: Whether the translator stamps the eager automation condition on this kind's assets.
+    #: A kind whose upstream is partitioned (one materialization per bundle) must not.
+    eager_automation: bool = True
+
+    #: Names this kind in a refusal of ``row_filters`` / ``query_callback``; ``None`` keeps
+    #: the generic wording.
+    sql_refusal_label: Optional[str] = None
+
+    #: Whether the pipeline key ``include_blobs`` means something to this kind.
+    accepts_include_blobs: bool = False
+
     def validate(self, source_config: Dict[str, Any]) -> None:
         """Called at load, before units are prepared. Raise to fail the load."""
 

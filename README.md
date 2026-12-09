@@ -423,6 +423,25 @@ resources = {
 }
 ```
 
+#### Reading Lance datasets (`type: lance`)
+
+Two shapes. Read the tables a `DocumentTablesComponent` wrote (keys, uri and write pool come from it):
+
+```yaml
+source_config:
+  type: lance
+  upstream: {component: documents}      # path of the DocumentTablesComponent
+pipelines:
+  warehouse:
+    sources: [loads, scans, photos]
+    hints:
+      scans: {write_disposition: merge, merge_key: [source_bundle]}   # replace a re-ingested bundle
+    include_blobs: {photos: [image]}                                  # blobs load only when named
+```
+
+Or read any folder of `<table>.lance` datasets: `source_config: {type: lance, uri: s3://bucket/path, storage_options: {...}}`.
+`dagtools dlt run --defs <defs.yaml> --defs-root <root> --destination dev.duckdb` runs either. Needs the `lance` extra (`pip install "edgy-dag-tools[lance]"`; `documents` includes it); `upstream` needs Dagster 1.12.3 or newer.
+
 ### 5. Restate DLT Data Sync Component
 Instantiate generic Oracle-to-Postgres syncing and auto-chunked Restate acking by writing a single YAML component definition. A pipeline may also declare a `cycle_sensor:` block — the component then emits, alongside the dlt + ack-dispatch assets, an asset job binding them and a sensor that polls the source for unprocessed rows and re-runs the job, driving the read → ack → cycle loop hands-off:
 

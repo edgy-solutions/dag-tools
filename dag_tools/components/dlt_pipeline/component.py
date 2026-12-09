@@ -156,6 +156,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
                     f"driver {resolved_source.get('drivername')!r}"
                 ),
                 reference=callback_reference,
+                kind_label=kind.sql_refusal_label,
             )
 
             name = pipeline_name(pipeline_key, pipeline_attrs)

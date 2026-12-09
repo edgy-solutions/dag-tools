@@ -34,7 +34,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -116,36 +116,47 @@ def _indexed_columns(ds: Any) -> Optional[List[List[str]]]:
     return None
 
 
-def ensure_bundle_index(ds: Any, table: str) -> str:
-    """Make the per-bundle delete an index lookup rather than a scan.
+def ensure_scalar_index(ds: Any, table: str, column: str, *, fold: bool = True) -> str:
+    """Keep a BTREE scalar index on ``column`` of one dataset.
 
-    Every bundle write starts with ``delete where source_bundle = <key>``, so
-    without an index each write scans the whole table. Creates a BTREE scalar
-    index on ``source_bundle`` when the dataset has none; when one exists,
-    folds fragments appended since into it (an append leaves its rows
-    unindexed until then -- measured: one unindexed row after an append,
-    zero after ``optimize_indices``). Returns what it did, for the run log:
-    ``created``, ``updated``, ``unsupported`` (this pylance has no scalar
-    index API) or ``failed: <type>``. A failure is logged and reported, never
-    raised: the index is an optimisation, and maintenance must still
-    compact and clean up without it.
+    Creates the index when the dataset has none; when one exists, folds
+    fragments appended since into it (an append leaves its rows unindexed
+    until then -- measured: one unindexed row after an append, zero after
+    ``optimize_indices``). ``fold=False`` skips that call for an existing
+    index, so a caller indexing several columns folds once (it folds every
+    index of the table). Returns what it did, for the run log: ``created``,
+    ``updated``, ``unsupported`` (this pylance has no scalar index API) or
+    ``failed: <type>``. A failure is logged and reported, never raised: the
+    index is an optimisation, and maintenance must still compact and clean up
+    without it.
     """
     if not hasattr(ds, "create_scalar_index"):
-        log.info("lance: %s: this pylance has no scalar index API; source_bundle index skipped", table)
+        log.info("lance: %s: this pylance has no scalar index API; %s index skipped", table, column)
         return "unsupported"
     try:
         indexed = _indexed_columns(ds)
         if indexed is None:
-            log.info("lance: %s: this pylance cannot list indices; source_bundle index skipped", table)
+            log.info("lance: %s: this pylance cannot list indices; %s index skipped", table, column)
             return "unsupported"
-        if any(cols == [BUNDLE_COLUMN] for cols in indexed):
-            ds.optimize.optimize_indices()
+        if any(cols == [column] for cols in indexed):
+            if fold:
+                ds.optimize.optimize_indices()
             return "updated"
-        ds.create_scalar_index(BUNDLE_COLUMN, index_type="BTREE")
+        ds.create_scalar_index(column, index_type="BTREE")
         return "created"
     except Exception as e:  # noqa: BLE001 - an optimisation may not fail maintenance
-        log.warning("lance: %s: source_bundle index not maintained (%s)", table, type(e).__name__)
+        log.warning("lance: %s: %s index not maintained (%s)", table, column, type(e).__name__)
         return f"failed: {type(e).__name__}"
+
+
+def ensure_bundle_index(ds: Any, table: str) -> str:
+    """Make the per-bundle delete an index lookup rather than a scan.
+
+    Every bundle write starts with ``delete where source_bundle = <key>``, so
+    without an index each write scans the whole table. This is
+    :func:`ensure_scalar_index` on ``source_bundle``.
+    """
+    return ensure_scalar_index(ds, table, BUNDLE_COLUMN)
 
 
 def table_uri(destination: str, table: str) -> str:
@@ -272,11 +283,14 @@ class LanceWriter:
         *,
         older_than: timedelta = timedelta(days=7),
         retain_versions: Optional[int] = None,
+        index_columns: Sequence[str] = (),
     ) -> Dict[str, Dict[str, Any]]:
-        """Compact fragments, index ``source_bundle``, then remove old versions.
+        """Compact fragments, index ``source_bundle`` and ``index_columns``, then remove old versions.
 
-        Missing tables are skipped. The index step is :func:`ensure_bundle_index`.
+        Missing tables are skipped. The index step is :func:`ensure_scalar_index`; a configured
+        column the table lacks reports ``absent``. ``optimize_indices`` runs at most once per table.
         """
+        extra = [c for c in dict.fromkeys(index_columns) if c != BUNDLE_COLUMN]
         out: Dict[str, Dict[str, Any]] = {}
         for table in tables:
             ds = self._open(table)
@@ -285,7 +299,15 @@ class LanceWriter:
                 continue
             c = ds.optimize.compact_files()
             ds = self._open(table)
-            indexed = ensure_bundle_index(ds, table)
+            have = set(ds.schema.names)
+            folded = False
+            results: Dict[str, str] = {}
+            for column in [BUNDLE_COLUMN, *extra]:
+                if column not in have:
+                    results[column] = "absent"
+                    continue
+                results[column] = ensure_scalar_index(ds, table, column, fold=not folded)
+                folded = folded or results[column] == "updated" or results[column].startswith("failed")
             ds = self._open(table)
             kwargs: Dict[str, Any] = {"older_than": older_than}
             if retain_versions is not None:
@@ -297,7 +319,7 @@ class LanceWriter:
                 "bytes_removed": int(getattr(cl, "bytes_removed", 0) or 0),
                 "old_versions_removed": int(getattr(cl, "old_versions", 0) or 0),
                 "version": int(ds.version),
-                "source_bundle_index": indexed,
+                **{f"{c}_index": r for c, r in results.items()},
             }
             log.info("lance: maintained %s: %s", table, out[table])
         return out
@@ -308,6 +330,7 @@ __all__ = [
     "SchemaMismatch",
     "WriteResult",
     "ensure_bundle_index",
+    "ensure_scalar_index",
     "schema_differences",
     "table_uri",
 ]
