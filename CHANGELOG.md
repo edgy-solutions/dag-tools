@@ -12,7 +12,7 @@ it back are named.
 
 ## 0.24.0 — 2026-12-08
 
-Cut at `d327003`, the merge of #211. It carries everything merged since `v0.23.1`: #209, #210 and #211.
+Cut at `b094afd`, the merge of #214. It carries everything merged since `v0.23.1`: #209, #210, #211 and #214.
 
 - **Signatures:** three gain an argument, all additive; existing calls are unchanged.
   - `callback_for` gains `kind_label`.
