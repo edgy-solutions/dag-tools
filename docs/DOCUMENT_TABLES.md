@@ -67,6 +67,7 @@ attributes:
     interval_seconds: 300
     max_new_partitions_per_tick: 25
     default_status: STOPPED
+    min_bundle_bytes: 0              # bundles listed smaller than this are not discovered (0 skips nothing)
   maintenance:
     older_than_days: 7
     retain_versions: null
@@ -100,10 +101,13 @@ Use the call form: the attribute form `{{ env.X }}` does not resolve on Dagster 
 
 A bundle's partition key is its key with `/` spelled `__`. The discovery sensor lists the
 source, adds the bundles it has not seen, oldest first, at most `max_new_partitions_per_tick`
-per tick, and requests one run each. The run carries the bundle's own key in the
-`dagtools/document_bundle` tag. Two bundles whose keys encode to the same partition key fail
-the tick and are both named, rather than one silently standing in for the other. A key Dagster
-cannot hold as a partition key is skipped with a warning.
+per tick, and requests one run each. A bundle whose listed size is below `min_bundle_bytes` (an
+empty zip is 22 bytes) is not discovered yet: it is listed again each tick and discovered once
+it reaches the floor. A bundle whose size is unknown at discovery (a directory tree below the
+root) is never skipped. The run carries the bundle's own key in the `dagtools/document_bundle`
+tag. Two bundles whose keys encode to the same partition key fail the tick and are both named,
+rather than one silently standing in for the other. A key Dagster cannot hold as a partition
+key is skipped with a warning.
 
 A bundle that already has a partition is not requested again. To re-ingest a bundle whose
 contents changed, re-materialize its partition. That is safe, because a run is idempotent (see

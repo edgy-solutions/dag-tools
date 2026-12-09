@@ -119,6 +119,17 @@ class DiscoveryBlock(BaseModel):
             "the source allows (StartAfter on S3). Keys compare as strings."
         ),
     )
+    min_bundle_bytes: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Bundles whose listed size is below this many bytes are not discovered (no partition, "
+            "no run): an empty zip archive is 22 bytes, and a placeholder or a local file still being "
+            "copied may list as zero bytes. A bundle whose size is unknown at discovery (a directory-tree "
+            "bundle below the root) is never skipped. The bundle is listed again each tick, so one "
+            "that grows past the floor is discovered then. 0 (the default) skips nothing."
+        ),
+    )
 
     @field_validator("default_status")
     @classmethod
