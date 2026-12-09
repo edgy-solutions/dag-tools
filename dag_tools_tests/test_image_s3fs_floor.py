@@ -19,7 +19,10 @@ which is why the fault survived. These tests exist so the floor stays on
 the extra, where both can see it.
 """
 import pathlib
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 import pytest
 from packaging.requirements import Requirement

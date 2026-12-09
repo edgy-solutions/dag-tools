@@ -18,7 +18,10 @@ fails here rather than in somebody's image.
 """
 import ast
 import pathlib
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 import pytest
 from packaging.requirements import Requirement

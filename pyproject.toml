@@ -314,7 +314,8 @@ documents = [
     "lxml>=5.0",
     # jmespath evaluates the expressions of a `format: json` mapping.
     "jmespath>=1.0",
-    "pylance>=0.20",
+    # The floor is the oldest version CI tests (the py3.10 matrix entry installs it); the upper bound is the newest major tested.
+    "pylance>=14.0.3,<16",
     "Pillow>=10.0",
     "boto3>=1.34",
     "pyarrow>=14",
@@ -331,6 +332,7 @@ dev = [
     "moto[s3]>=5",
     # Postgres binaries for the dlt write-then-read test
     "pgserver",
+    "tomli>=2; python_version < '3.11'",
 ]
 # Everything, and it installs. This used to fail with a resolver error
 # because the datahub pin and dagster-dbt disagreed about sqlglot -- see

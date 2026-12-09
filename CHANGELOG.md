@@ -12,6 +12,18 @@ it back are named.
 
 ## Unreleased
 
+### Changed
+
+- **Python 3.10 is now tested, not only declared.** `requires-python` has said `>=3.10` all along, but CI's blocking
+  matrix started at 3.11, and three tests that read `pyproject.toml` with `tomllib` failed on 3.10 unseen. The blocking
+  matrix is now 3.10, 3.11 and 3.12; those tests fall back to `tomli` (a new `dev` dependency below 3.11). The library
+  code was already 3.10-clean.
+- **The `documents` extra pins pylance to `>=14.0.3,<16`** (was `>=0.20`). The 3.10 CI entry installs exactly 14.0.3,
+  so the floor is tested; 15.0.0 is the newest tested. An environment holding pylance older than 14.0.3 or 16 and
+  later no longer resolves with this extra: pin `edgy-dag-tools[documents]` below 0.24 to keep it.
+  `test_python_floor_in_ci.py` fails if the floors in `pyproject.toml` and the CI matrix drift apart.
+- No signature or export changed. The only default-like change is the pylance range above.
+
 ### Fixed
 
 - A written-out `filesystem` login with no AWS or Azure keys raised `TypeError: Cannot instantiate typing.Union`
