@@ -91,6 +91,33 @@ def test_every_blocking_python_has_a_classifier():
         assert f"Programming Language :: Python :: {python}" in classifiers
 
 
+def _claimed_pythons(classifiers: list[str]) -> set[str]:
+    prefix = "Programming Language :: Python :: "
+    return {
+        c[len(prefix):]
+        for c in classifiers
+        if c.startswith(prefix) and re.fullmatch(r"\d+\.\d+", c[len(prefix):])
+    }
+
+
+def test_every_claimed_python_is_in_the_blocking_matrix():
+    """A classifier is a claim; CI must run it. 3.13 was claimed for months with no job."""
+    claimed = _claimed_pythons(_pyproject()["project"]["classifiers"])
+    tested = {str(p) for p in _blocking_matrix(_workflow())["python"]}
+    assert claimed, "no Python version classifiers found"
+    assert claimed <= tested, f"claimed but not tested: {sorted(claimed - tested)}"
+
+
+def test_control_a_claim_without_a_job_is_seen():
+    claimed = _claimed_pythons([
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+    ])
+    assert claimed == {"3.12", "3.13"}
+    assert not claimed <= {"3.12"}
+
+
 def test_control_mismatched_example_reads_as_unequal():
     matrix = {
         "python": ["3.11", "3.10"],

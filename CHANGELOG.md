@@ -21,6 +21,13 @@ it back are named.
   and the skip reason both count the bundles left out. Default 0, so no default changed; `DiscoveryBlock` gains a
   field; no signature or export changed.
 
+### Changed
+
+- **Python 3.13 is now tested.** The classifiers have claimed 3.13, but CI's blocking matrix stopped at 3.12, because
+  connectorx and restate-sdk had no 3.13 wheels. The locked versions (connectorx 0.4.6, restate-sdk 0.14.2) now ship
+  them, and the matrix is 3.10 to 3.13. `test_python_floor_in_ci.py` now also fails if a classifier claims a Python
+  version that no blocking job runs. No signature, export or default changed.
+
 ## 0.24.0 — 2026-12-08
 
 Cut at `b094afd`, the merge of #214. It carries everything merged since `v0.23.1`: #209, #210, #211 and #214.
