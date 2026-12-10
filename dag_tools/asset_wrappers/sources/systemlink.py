@@ -429,6 +429,7 @@ class SystemLinkKind(SourceKind):
             staging = parsing.get_destination(
                 parsing.config_to_credentials(parsing.update_from_env(staging_config, True)),
                 staging_config.get("destination", {}), vars=parsing.ENV_VARS,
+                config_name="staging_config",
             )
         database = getattr(credentials, "database", None) or SOURCE_NAME
         destination = destination_override or parsing.get_destination(

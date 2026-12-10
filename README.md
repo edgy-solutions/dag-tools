@@ -115,6 +115,20 @@ There are **three** ways to size a pipeline's k8s resources, all landing on the 
 2. **`{{ env.VAR }}` templating** inside `op_tags` — Dagster's template resolver fills each value from the environment (verified to resolve at any nesting depth).
 3. **`k8s_resource_env_prefix`** (the `env_sized_ingest` example) — name a single prefix; the component resolves `<PREFIX>_CPU_REQUEST` / `_MEM_REQUEST` / `_CPU_LIMIT` / `_MEM_LIMIT` from the code-location environment at defs-load time (limits default to requests). This mirrors the `resolve_k8s_resource_tags(prefix=...)` pattern used on plain `@asset`s elsewhere and is the least verbose for the common case. Explicit `op_tags` are deep-merged **on top**, so you can name a prefix for resources *and* add node selectors / tolerations (or override one value) in the same block.
 
+**The staging dataset for merge loads: `dest_config.staging`.** A merge load first writes its rows to a staging dataset (schema), then merges them into the destination. dlt names that dataset `<dataset>_staging` by default and creates it, which fails on an account that may not create schemas. `staging` names it instead:
+
+```yaml
+dest_config:
+  drivername: snowflake
+  database: analytics
+  schema: raw
+  staging: LOAD_STAGE        # an existing schema the account can write to
+```
+
+The value is dlt's `staging_dataset_name_layout`: without `%s` it is a fixed name, with `%s` the dataset name replaces it (`"%s_stage"` → `raw_stage`). It applies on every destination this component builds (snowflake, postgresql, clickhouse, databricks, filesystem), and on `staging_config` too. On any other drivername it is refused by name. You can write `dest_config.destination.staging_dataset_name_layout` instead; if you write both, they must be equal, or the definitions fail to load.
+
+A fixed name is shared by every pipeline that writes it. Staging tables are named after the destination tables, so two pipelines that load a table of the same name share one staging table. Run one after the other, they load correctly as long as the table's column types agree; if the types differ, the second merge fails. Run concurrently, one truncates the other's staged rows. Give each pipeline its own staging schema when table names can repeat, or never run those pipelines at the same time.
+
 **Per-pipeline `schedule`.** A pipeline may carry `schedule: {cron: "0 * * * *", enabled: false, timezone: "Europe/Berlin"}` (`cron` required; `enabled` defaults to `false`; `timezone` is passed through only when set; any other key fails the load). The component then emits `<pipeline name>_job` and `<pipeline name>_schedule`. The schedule is created **STOPPED** unless `enabled: true`, and its job selects **explicit asset keys** (exactly that pipeline's assets, never `AssetSelection.all()`). A tick is skipped while a run of the job is still queued or in progress. A `schedule` on a pipeline that produced no assets fails the load. It is built in Python, so it works on the Dagster 1.10.19 floor with no `post_processing`.
 
 **Filtering rows: `row_filters` first, a Python callback when it cannot say it.** `row_filters` is structured YAML, a list of filters per table, and the usual use is a date window:
