@@ -196,6 +196,11 @@ class _Plan:
             )
         self._check_index_columns(spec.maintenance.index_columns)
         self.prefix = spec.prefix
+        #: The database and schema of every table here (the prefix's last two parts), on each
+        #: asset and each materialization, so the origin is visible and any later sink can read it.
+        self.origin_metadata: Dict[str, str] = {
+            f"origin/{k}": v for k, v in spec.origin.items() if v is not None
+        }
         self.pool = pool_for(self.destination_uri)
         self.partition_name = f"{spec.name}_bundles"
         self.partitions_def = DynamicPartitionsDefinition(name=self.partition_name)
@@ -334,6 +339,8 @@ def _table_metadata(plan: _Plan, table: str, stats: BundleStats, result: Any, wr
         md["members"] = stats.members
         md["attachment_bytes"] = stats.attachment_bytes
         md["publish_period_unmatched"] = bool(stats.publish_period_unmatched)
+        if stats.lineage_columns_unmatched:
+            md["lineage_columns_unmatched"] = MetadataValue.json(list(stats.lineage_columns_unmatched))
         # Index rows whose scope came out null or empty were filed under no
         # key at all; they belong to no table, so they are reported here.
         idx = {
@@ -413,6 +420,7 @@ def build_tables_asset(plan: _Plan) -> Any:
                 + ("" if plan.cm.tables_of(t) == [t] else
                    " Written by tables " + ", ".join(f"`{x}`" for x in plan.cm.tables_of(t)) + ".")
             ),
+            metadata=dict(plan.origin_metadata) or None,
         )
         for t in plan.tables
     ]
@@ -453,8 +461,11 @@ def build_tables_asset(plan: _Plan) -> Any:
         for t in plan.tables:
             yield MaterializeResult(
                 asset_key=plan.key(t),
-                metadata=_table_metadata(plan, t, stats, result, writer, schemas[t], ingested_at,
-                                         bundle_bytes, bundle_modified),
+                metadata={
+                    **_table_metadata(plan, t, stats, result, writer, schemas[t], ingested_at,
+                                      bundle_bytes, bundle_modified),
+                    **plan.origin_metadata,
+                },
             )
         yield from _check_results(plan, stats)
 
@@ -580,6 +591,10 @@ class DocumentTablesComponent(Component, Resolvable, Model):
     """`uri`, `storage_options`, `flush_rows`, `flush_attachment_bytes`."""
 
     asset_key_prefix: Optional[List[str]] = None
+    """The assets' key prefix (default `[<name>]`). Its last two parts are the database and the
+    schema of everything this component writes: a lance pipeline reading these tables names its
+    destination tables from them, as it does for a SQL source's key."""
+
     checks: Dict[str, Any] = {}
     discovery: Dict[str, Any] = {}
     maintenance: Dict[str, Any] = {}

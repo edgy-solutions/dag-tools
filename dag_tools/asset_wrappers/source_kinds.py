@@ -107,6 +107,23 @@ class SourceKind:
             return
         yield from dlt.run(context=context, **run_kwargs)
 
+    def local_run_kwargs(
+        self, *, pipeline: Any, source: Any, tables: List[str], config: Any, refresh: bool
+    ) -> Dict[str, Any]:
+        """Extra ``pipeline.run`` arguments for a run outside Dagster (``DltRunnable.run``).
+
+        The dev loop's counterpart of the checks a kind makes in ``execute``, so a
+        local run cannot load what the asset would refuse. ``refresh`` is the
+        operator asking to drop and reload the tables; the default kind has no such
+        reset, so asking for it is refused rather than ignored.
+        """
+        if refresh:
+            raise ValueError(
+                f"pipeline {getattr(config, 'name', None)!r}: refresh is defined only for "
+                "the lance source kind; this pipeline's kind has no reset to run."
+            )
+        return {}
+
     def localize(self, source_config: Dict[str, Any], component_dir: Any) -> Dict[str, Any]:
         """Resolve component-relative paths in ``source_config``; the default changes nothing."""
         return source_config

@@ -36,6 +36,8 @@ from dag_tools_tests import documents_synthetic as syn  # noqa: E402
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "document_tables"
 NAME = "document_tables_example"
+#: The example's asset_key_prefix: database `depot`, schema `documents`.
+PREFIX = ["depot", "documents"]
 PARTITIONS = {"2026-03_depot-a": "flat", "2026-04_depot-b": "numbered"}
 KEYS = syn.TABLES + ["_rejects"]
 
@@ -150,7 +152,7 @@ def _tick(sensor, instance):
 def test_the_shipped_example_loads(example):
     defs = _load(example)
     keys = {k.to_user_string() for k in defs.resolve_asset_graph().get_all_asset_keys()}
-    assert keys == {f"{NAME}/{t}" for t in KEYS}
+    assert keys == {"/".join([*PREFIX, t]) for t in KEYS}
     assert {j.name for j in defs.jobs} >= {f"{NAME}_ingest", f"{NAME}_maintenance"}
     sensor = defs.get_sensor_def(f"{NAME}_discovery")
     assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
@@ -761,8 +763,8 @@ def test_a_shared_into_is_one_asset_and_its_tables_are_not(example):
     _add_shared_and_loose(example)
     defs = _load(example)
     keys = {k.to_user_string() for k in defs.resolve_asset_graph().get_all_asset_keys()}
-    assert keys == {f"{NAME}/{t}" for t in KEYS_PLUS}
-    desc = _tables_asset(defs).specs_by_key[dg.AssetKey([NAME, "events"])].description
+    assert keys == {"/".join([*PREFIX, t]) for t in KEYS_PLUS}
+    desc = _tables_asset(defs).specs_by_key[dg.AssetKey([*PREFIX, "events"])].description
     assert "`flag_events`, `scan_events`" in desc
     checked = {s.asset_key.path[-1] for s in _tables_asset(defs).check_specs}
     assert "events" in checked and not checked & set(SHARED)

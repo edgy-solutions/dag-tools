@@ -20,6 +20,51 @@ it back are named.
   floor; a bundle of unknown size is never skipped, and a partition launched by hand still ingests. The tick message
   and the skip reason both count the bundles left out. Default 0, so no default changed; `DiscoveryBlock` gains a
   field; no signature or export changed.
+- `lineage.columns` in a document mapping: columns derived from the bundle's name or key (`from`, `regex`, optional
+  scalar `type`), added to every table, member tables and `_rejects` included. The value is the named group `value`,
+  else group 1, else the whole match. No match (or a value that does not coerce) is null, and the bundle's `_rejects`
+  materialization lists those columns once as `lineage_columns_unmatched`. A name that collides with a system,
+  `_rejects` or mapped column fails the load. **Declaring, removing or retyping one is a schema change**: a
+  destination that already holds the tables refuses the run with `SchemaMismatch`. Default empty, so no default or
+  schema changed. New exports: `lineage_values_for` (`dag_tools.documents.engine`) and `REJECTS_COLUMNS`
+  (`dag_tools.documents.mapping`). New field `BundleStats.lineage_columns_unmatched`. `rejects_schema()` gains an
+  optional `doc` argument; existing calls are unchanged.
+- `DocumentTablesComponent` records each table's origin as metadata, `origin/database` and `origin/schema` (the last
+  two parts of `asset_key_prefix`, lower-cased; no database with a one-part prefix), on the asset definition and on
+  each materialization. Metadata only; no signature, export or default changed.
+- New exports `destination_table_name` and `apply_destination_naming` in `dag_tools.asset_wrappers.dlt_assets_factory`:
+  the destination naming rule the SQL kind applied inline, now applied by the SQL and lance kinds.
+- New run tag `dag_tools/lance_refresh=drop_resources` for lance pipelines. A run that carries it passes
+  `refresh="drop_resources"` to dlt: the tables of every dataset in the run are dropped, their cursors reset, and
+  every row is reloaded. Any other value fails the run. No signature or default changed.
+- `dagtools dlt run --refresh`: the same reset for the local dev loop. Refused with `--extract-only` and on a
+  pipeline whose source kind is not lance. New method `SourceKind.local_run_kwargs(pipeline=, source=, tables=,
+  config=, refresh=)` returns the extra `pipeline.run` keyword arguments for a local run (the lance kind makes the
+  moved-cursor check there). `DltRunnable` gains the fields `kind` and `config` (default `None`) and
+  `run(refresh=False, **kwargs)`; explicit keyword arguments still win. Signatures extended, existing calls unchanged;
+  no export or default changed.
+
+### Changed
+
+- **Lance pipelines on Snowflake write `<database>__<schema>__<table>`, as SQL pipelines do. This renames their
+  tables**: before, they wrote `<table>`. The asset keys change with them (`dlt/<db>/<schema>/<database>__<schema>__<table>`).
+  dlt leaves the old tables in place. Other destinations keep their names. A table with an incremental cursor would
+  keep that cursor under the new name and miss its history, so such a run is now refused before it writes
+  (`... now loads into ..., but dlt loaded it into [...] and its cursor ... would carry over`); reset with one run
+  tagged `dag_tools/lance_refresh=drop_resources`. A table without a cursor reloads; drop the old table yourself. The
+  README's "Reading Lance datasets" has the steps. `dagtools dlt run` makes the same check; its reset is the new
+  `--refresh` option.
+- **A lance pipeline with `upstream` takes its database and schema from the last two parts of the component's
+  `asset_key_prefix`.** Before, a two-part key got the placeholder database `lance`. Now an upstream whose keys have
+  two parts fails the load, naming both fixes (a two-part prefix, or `source_config.database`), unless
+  `source_config.database` is set. A component with the default `asset_key_prefix` (`[<name>]`) read through
+  `upstream` therefore needs one of them. `source_config.database` and `source_config.schema` still override. A
+  two-part key from `source_keys` without `upstream` keeps the placeholder. No signature or export changed; the
+  default for an upstream with a one-part prefix went from the placeholder to a load error.
+- Every lance run now asks dlt to sync its state and schema from the destination before loading
+  (`pipeline.sync_destination()`), to make the check above on a fresh working directory too.
+- The depot example's component sets `asset_key_prefix: [depot, documents]`; its assets are now
+  `depot/documents/<table>` (were `document_tables_example/<table>`).
 
 ## 0.24.0 — 2026-12-08
 

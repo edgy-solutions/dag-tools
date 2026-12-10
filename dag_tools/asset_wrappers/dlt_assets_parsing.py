@@ -24,6 +24,7 @@ from dagster_dlt import DagsterDltResource, build_dlt_asset_specs
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     CustomDagsterDltTranslator,
     DltAssetGroupConfig,
+    apply_destination_naming,
     ENV_VARS,
     config_to_credentials,
     make_add_timestamp,
@@ -366,13 +367,8 @@ def build_dlt_source(
         # means everything is worse than no knob: it reads as working.
         source = source.add_limit(config.limit, count_rows=True)
 
-    if dest_driver == "snowflake":
-        db_encoded = "__" in schema
-        for resource in source.resources.values():
-            if db_encoded:
-                resource.apply_hints(table_name=f"{schema}__{resource.name}")
-            else:
-                resource.apply_hints(table_name=f"{database.replace('.', '_')}__{schema}__{resource.name}")
+    # The destination's naming rule, shared with every other source kind.
+    apply_destination_naming(source, dest_driver, database, schema)
 
     if base["creds"].drivername != "filesystem":
         for resource in source.resources.values():
@@ -487,9 +483,27 @@ class DltRunnable:
     schema: str
     tables: List[str]
     dest_schema: str
+    kind: Any = None
+    config: Any = None
 
-    def run(self, **kwargs):
-        """Extract, normalize and load. Same call the Dagster asset makes."""
+    def run(self, refresh: bool = False, **kwargs):
+        """Extract, normalize and load. Same call the Dagster asset makes.
+
+        The kind's run-time checks come first (``SourceKind.local_run_kwargs``):
+        a lance unit refuses a cursor that would carry over to a renamed table,
+        and ``refresh=True`` drops and reloads its tables instead, as the run tag
+        does for the asset. Explicit ``kwargs`` win over what the kind adds.
+        """
+        if self.kind is not None:
+            kwargs = {
+                **self.kind.local_run_kwargs(
+                    pipeline=self.pipeline, source=self.source, tables=list(self.tables),
+                    config=self.config, refresh=refresh,
+                ),
+                **kwargs,
+            }
+        elif refresh:
+            raise ValueError("refresh needs the unit's source kind, and this runnable has none")
         return self.pipeline.run(self.source.parallelize(), **kwargs)
 
     def extract(self, **kwargs):
@@ -698,6 +712,8 @@ def build_dlt_runnables(
             schema=unit["schema"],
             tables=list(unit["base"]["tables"]),
             dest_schema=unit["dest_schema"],
+            kind=unit["kind"],
+            config=config,
         ))
     write_env_vars()
     return runnables

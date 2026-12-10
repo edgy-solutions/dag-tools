@@ -214,6 +214,20 @@ class DocumentTablesSpec(BaseModel):
     def prefix(self) -> List[str]:
         return list(self.asset_key_prefix) if self.asset_key_prefix else [self.name]
 
+    @property
+    def origin(self) -> Dict[str, Optional[str]]:
+        """The database and schema of everything this component writes: the prefix's last two parts.
+
+        Read the way a downstream stage reads a SQL source's key (``[-3]`` / ``[-2]``),
+        lower-cased as the lance source kind lower-cases them. A one-part prefix names a
+        schema and no database.
+        """
+        prefix = self.prefix
+        return {
+            "database": prefix[-2].lower() if len(prefix) >= 2 else None,
+            "schema": prefix[-1].lower(),
+        }
+
     @classmethod
     def from_attributes(cls, **attrs: Any) -> "DocumentTablesSpec":
         """Validate the component's attributes, naming every problem at once."""

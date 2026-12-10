@@ -15,8 +15,9 @@ mapping, which the deployment keeps to itself. The one format that appears in th
 `examples/document_tables`, and everything in it is invented.
 
 - [Quick start](#quick-start)
-- [The component](#the-component)
+- [The component](#the-component) (and [asset keys: the database and the schema](#asset-keys-the-database-and-the-schema))
 - [The mapping](#the-mapping) (and [`vars` are per document](#the-mapping),
+  [lineage columns](#lineage-columns),
   [JSON documents](#json-documents), [rows chains](#rows-chains-reaching-another-level),
   [scoped indexes](#scoped-indexes), [member tables](#member-tables),
   [several tables, one dataset](#several-tables-one-dataset-into),
@@ -57,7 +58,7 @@ attributes:
       aws_access_key_id: "{{ env('AWS_ACCESS_KEY_ID') }}"
       aws_secret_access_key: "{{ env('AWS_SECRET_ACCESS_KEY') }}"
     flush_rows: 50000                # rows buffered per dataset before a write
-  asset_key_prefix: [documents]      # default: [<name>]
+  asset_key_prefix: [depot, documents]  # default: [<name>]; the last two parts are the database and the schema
   checks:
     max_reject_rate: 0.0
     min_file_resolution_rate: 1.0
@@ -97,6 +98,37 @@ Use the call form: the attribute form `{{ env.X }}` does not resolve on Dagster 
 | Schedule | `<name>_maintenance_schedule` | Only when `maintenance.cron` is set. STOPPED by default. |
 | Asset checks | `reject_rate`, `unknown_paths` on `_rejects`; `file_resolution_rate` on each table with a file column; `non_empty` on each table | All WARN. They never block a run. |
 
+### Asset keys: the database and the schema
+
+Each table's asset key is `asset_key_prefix + [<table>]`. **The last two parts of the prefix are
+the database and the schema** the tables belong to, the same reading dag-tools gives a SQL
+source's key (`.../<database>/<schema>/<table>`). The origin is declared here once:
+
+- every asset carries it as metadata, `origin/database` and `origin/schema` (lower-cased), on
+  the asset definition and on each materialization;
+- a lance pipeline that reads these tables through `source_config.upstream` takes its
+  database and schema from the key, so it needs neither. `source_config.database` and
+  `source_config.schema` remain as overrides. The destination names the tables from them
+  exactly as it names a SQL source's (on Snowflake, `<database>__<schema>__<table>`; see the
+  README's "Reading Lance datasets").
+
+With a one-part prefix (the default, `[<name>]`) the keys name no database. A lance pipeline
+reading them fails the load and names both fixes: lengthen the prefix to
+`[<database>, <schema>]`, or set `source_config.database`. The depot example uses
+`[depot, documents]`. Loaded on DuckDB, its assets are `depot/documents/<table>`, with
+`origin/database: depot` and `origin/schema: documents`.
+
+**Changing `asset_key_prefix` on a deployed component.** The Lance datasets do not move: a
+table's path is `<destination.uri>/<table>.lance`, whatever the prefix. The partition set is
+named after `name` (`<name>_bundles`), so the bundles stay known and the discovery sensor does
+not request them again. Materializations, per-partition status and asset-check history are
+recorded per asset key, though. The new keys start with none of them: every existing bundle
+shows as not materialized, even though its rows are in the tables. Re-materialize the
+partitions to rebuild that history; the run is idempotent, so the rows do not change. A lance
+pipeline that reads the component through `upstream` picks up the new keys at load. If the
+database or schema part changed and the destination is Snowflake, its tables are renamed: see
+the README's "Reading Lance datasets" for the reset that rename needs.
+
 ### Partitions and bundles
 
 A bundle's partition key is its key with `/` spelled `__`. The discovery sensor lists the
@@ -133,6 +165,8 @@ lineage:
   publish_period:               # every row carries publish_period
     from: bundle_name           # or bundle_key
     regex: '(?P<period>\d{4}-\d{2})'
+  columns:                      # optional; see "Lineage columns"
+    depot_site: {from: bundle_name, regex: '_depot-(?P<value>[a-z]+)$'}
 
 expected_paths: [/Manifest, /Manifest/@id, ...]
 on_unknown_path: warn           # ignore | warn | fail
@@ -531,6 +565,41 @@ these names.
 - `doc_id` is a digest of the bundle key and the member path, so it is stable across runs and
   machines.
 - A `row_id` template may name any of the table's columns, `doc_id` and `row_number`.
+
+### Lineage columns
+
+`lineage.publish_period` derives one value from the bundle. `lineage.columns` derives as many
+as you declare. Each entry adds a column to **every table of the mapping, member tables and
+`_rejects` included**, with the same value on every row of the bundle.
+
+```yaml
+lineage:
+  columns:
+    depot_site: {from: bundle_name, regex: '_depot-(?P<value>[a-z]+)$'}
+    lane:       {from: bundle_key,  regex: '/lane(?P<value>\d+)/', type: int32}
+```
+
+- `from` is `bundle_name` (the last component of the bundle key) or `bundle_key`, as for
+  `publish_period`.
+- The value is the regex's named group `value`, else group 1, else the whole match.
+- `type` is `string` (the default), `int32`, `int64`, `float64` or `bool`, coerced as a mapped
+  column is. `timestamp` is not accepted here.
+- No match, or a value that does not coerce, gives null for that column on every row of the
+  bundle. The bundle's `_rejects` materialization lists those columns once, as
+  `lineage_columns_unmatched`, and one warning is logged. `publish_period_unmatched` is
+  unchanged.
+- The columns follow the system columns, in declaration order. On `_rejects` they follow
+  `ingested_at`.
+- These are refused when the mapping loads, naming the column: a name that is not an
+  identifier; a system column or a `_rejects` column; the name of a mapped column of any table
+  (a file column's companions included; the table is named too); a regex that does not compile;
+  any other `type`.
+
+**Adding, removing or retyping a lineage column is a schema change.** It changes the schema of
+every table, `_rejects` included. A destination that already holds those tables refuses the
+next run with `SchemaMismatch` ("the destination's tables do not match the mapping -- write to a
+new destination or migrate the tables", listing `columns the mapping adds`). Write to a new
+destination, or migrate the tables.
 
 ### File columns
 

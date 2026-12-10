@@ -25,6 +25,13 @@ KIND_NAME = "lance"
 #: The database a key with fewer than three segments gets (the key has no database to read).
 DEFAULT_DATABASE = "lance"
 DEFAULT_SCHEMA = "lance"
+#: How ``lance_upstream`` marks a source_config it resolved from ``source_config.upstream``.
+UPSTREAM_ORIGIN = "source_config.upstream"
+#: Run tag that reloads a lance pipeline's selected tables from scratch, once: dlt's
+#: ``refresh="drop_resources"`` drops their tables (under every name dlt knows them by)
+#: and resets their cursors.
+REFRESH_TAG = "dag_tools/lance_refresh"
+REFRESH_MODE = "drop_resources"
 #: Arrow batch size for a table that loads blob bytes and has no ``batch_size`` written:
 #: each batch holds its blobs in memory, so the general default would be far too large.
 BLOB_BATCH_SIZE = 64
@@ -378,6 +385,12 @@ def build_lance_source(base: Dict[str, Any], config: Any, tally: Optional[Tally]
         disp = hint.get("write_disposition") or disposition or "append"
         if not has_pk and not has_inc and disp == "append":
             resource.apply_hints(write_disposition="replace")
+    # The destination's naming rule, the same one every source kind applies. The resource
+    # keeps the dataset's name, so hints, cursors and dlt state stay keyed by it.
+    from dag_tools.asset_wrappers.dlt_assets_factory import apply_destination_naming
+
+    dest = base.get("dest") or {}
+    apply_destination_naming(source, dest.get("driver"), base["creds"].database, base["creds"].schema)
     if getattr(config, "add_timestamp", False):
         from dag_tools.asset_wrappers.dlt_assets_factory import make_add_timestamp
 
@@ -386,6 +399,83 @@ def build_lance_source(base: Dict[str, Any], config: Any, tally: Optional[Tally]
     if getattr(config, "limit", 0):
         source = source.add_limit(config.limit, count_rows=True)
     return source
+
+
+def keys_by_dataset(
+    base: Mapping[str, Any], source: Any, config: Any, selected: Sequence[AssetKey]
+) -> Dict[AssetKey, str]:
+    """Map each selected asset key back to the dataset whose table it is.
+
+    The key ends with what the translator builds from the WRITTEN table name
+    (``destination_asset_key`` over ``written_table_name``), which differs from the
+    dataset's name wherever the destination's naming rule renames it (snowflake) or
+    folds the dataset into the last segment (clickhouse). Matching on the dataset name
+    would leave those tables without their ``lance/*`` metadata.
+    """
+    from dag_tools.asset_wrappers.dlt_assets_factory import destination_asset_key, written_table_name
+
+    dest = base.get("dest") or {}
+    override = (getattr(config, "pipeline_kwargs", None) or {}).get("table_name")
+    out: Dict[AssetKey, str] = {}
+    for table in base["tables"]:
+        written = written_table_name(source.resources[table].table_name, override)
+        tail = destination_asset_key(
+            str(dest.get("database") or ""), str(dest.get("schema") or ""), dest.get("driver"), written,
+        )[1:]
+        for key in selected:
+            if list(key.path[-len(tail):]) == tail:
+                out[key] = table
+    return out
+
+
+def refuse_a_moved_cursor(pipeline: Any, source: Any, tables: Sequence[str], pipeline_name: str) -> None:
+    """Fail the run when a table's cursor was advanced while it was written under another name.
+
+    dlt keys a cursor by RESOURCE, not by table. When only the destination table name
+    changes (a naming-rule change, a ``table_name``), the cursor carries over and the new
+    table receives only rows after it: history is missed, silently. dlt's stored schema
+    still lists the old table under the resource, which is what this reads. The schema
+    and state are synced from the destination first, so a fresh working directory sees
+    them too.
+    """
+    pipeline.sync_destination()
+    if source.name not in pipeline.schemas:
+        return
+    schema = pipeline.schemas[source.name]
+    state = ((pipeline.state.get("sources") or {}).get(source.name) or {}).get("resources") or {}
+    for table in tables:
+        cursors = {
+            column: entry.get("last_value")
+            for column, entry in ((state.get(table) or {}).get("incremental") or {}).items()
+            if isinstance(entry, Mapping) and entry.get("last_value") is not None
+        }
+        if not cursors:
+            continue
+        target = schema.naming.normalize_table_identifier(source.resources[table].table_name)
+        moved = sorted(
+            name for name, entry in schema.tables.items()
+            if entry.get("resource") == table and not entry.get("parent") and name != target
+        )
+        if moved:
+            raise ValueError(
+                f"pipeline {pipeline_name!r}: dataset {table!r} now loads into {target!r}, but dlt "
+                f"loaded it into {moved} and its cursor {cursors} would carry over, so {target!r} "
+                f"would receive only rows after it and miss the history. Reload it from scratch "
+                f"once: launch one run with the tag {REFRESH_TAG}={REFRESH_MODE} (drops {moved} and "
+                f"any {target!r}, resets the cursor and loads every row)."
+            )
+
+
+def refresh_requested(context: Any) -> bool:
+    """Whether this run carries :data:`REFRESH_TAG`; any value other than :data:`REFRESH_MODE` is refused."""
+    run = getattr(context, "run", None)
+    tags = dict(getattr(run, "tags", None) or {})
+    value = tags.get(REFRESH_TAG)
+    if value is None:
+        return False
+    if value != REFRESH_MODE:
+        raise ValueError(f"run tag {REFRESH_TAG}={value!r}: the only value is {REFRESH_MODE!r}")
+    return True
 
 
 # --------------------------------------------------------------------------- the kind
@@ -477,6 +567,14 @@ class LanceKind(SourceKind):
                 database = cfg.database or key.path[-3].lower()
                 schema = cfg.schema or key.path[-2].lower()
             else:
+                if cfg.database is None and cfg.origin.startswith(UPSTREAM_ORIGIN):
+                    raise ValueError(
+                        f"pipeline {config.name!r}: its upstream ({cfg.origin}) wrote {key.to_user_string()!r}, "
+                        "a key with no database segment, so its destination tables would be named "
+                        f"after the placeholder database {DEFAULT_DATABASE!r}. Either lengthen that "
+                        "component's asset_key_prefix so its last two parts are the database and "
+                        "the schema (e.g. [<database>, <schema>]), or set source_config.database."
+                    )
                 database = cfg.database or DEFAULT_DATABASE
                 schema = cfg.schema or key.path[-2].lower()
             base = mapping.setdefault(database, {}).setdefault(schema, {
@@ -499,6 +597,13 @@ class LanceKind(SourceKind):
             staging=staging, staging_config=staging_config,
             destination_override=destination_override,
         )
+        for unit in units:
+            # What the naming rule and the per-table bookkeeping need at run time.
+            unit["base"]["dest"] = {
+                "driver": unit["dest_driver"],
+                "database": unit["dest_database"],
+                "schema": unit["dest_schema"],
+            }
         return specs, units
 
     @staticmethod
@@ -519,18 +624,33 @@ class LanceKind(SourceKind):
     def build_source(self, base, database, schema, query_callback, config, dest_driver, defer_table_reflect=True):
         return build_lance_source(base, config)
 
+    def local_run_kwargs(
+        self, *, pipeline: Any, source: Any, tables: List[str], config: Any, refresh: bool
+    ) -> Dict[str, Any]:
+        """The run tag's two branches, for ``dagtools dlt run`` (``refresh`` is ``--refresh``)."""
+        if refresh:
+            logger.info(
+                "pipeline %r: --refresh: dropping and reloading %s from scratch",
+                config.name, sorted(tables),
+            )
+            return {"refresh": REFRESH_MODE}
+        refuse_a_moved_cursor(pipeline, source, sorted(tables), config.name)
+        return {}
+
     def execute(self, context, dlt_resource, *, base, pipeline, config, run_kwargs):
         tally = Tally()
         source = build_lance_source(base, config, tally)
-        events = dlt_resource.run(context=context, dlt_source=source, dlt_pipeline=pipeline, **run_kwargs)
-        naming = pipeline.naming
         selected = list(getattr(context, "selected_asset_keys", None) or [])
-        by_key: Dict[AssetKey, str] = {}
-        for table in base["tables"]:
-            normalized = naming.normalize_table_identifier(table) if naming is not None else table
-            for key in selected:
-                if str(key.path[-1]) == normalized:
-                    by_key[key] = table
+        by_key = keys_by_dataset(base, source, config, selected)
+        if refresh_requested(context):
+            logger.info(
+                "pipeline %r: run tag %s=%s: dropping and reloading %s from scratch",
+                config.name, REFRESH_TAG, REFRESH_MODE, sorted(set(by_key.values())),
+            )
+            run_kwargs = {**run_kwargs, "refresh": REFRESH_MODE}
+        else:
+            refuse_a_moved_cursor(pipeline, source, sorted(set(by_key.values())), config.name)
+        events = dlt_resource.run(context=context, dlt_source=source, dlt_pipeline=pipeline, **run_kwargs)
 
         def metadata() -> Dict[AssetKey, Dict[str, Any]]:
             return {
