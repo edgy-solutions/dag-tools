@@ -360,3 +360,46 @@ def test_the_cli_refuses_refresh_with_extract_only(tmp_path: Path) -> None:
     )
     assert result.exit_code == 2
     assert "--refresh" in result.output and "--extract-only" in result.output
+
+
+@needs_build_defs
+def test_the_command_refuses_a_moved_cursor_until_refresh(depot: Depot) -> None:
+    """The dev-loop test above, through the ``dagtools dlt run`` command and its ``--refresh`` flag."""
+    pytest.importorskip("typer")
+    from typer.testing import CliRunner
+
+    from dag_tools.qual.cli import app
+
+    def dlt_run(*extra: str) -> Any:
+        for name in ("doc", "wh"):
+            folder = depot.components / name
+            (folder / "defs.yaml").write_text((folder / "component.yaml").read_text())
+        return CliRunner().invoke(app, [
+            "dlt", "run", "--defs", str(depot.components / "wh" / "defs.yaml"), "--pipeline", "p",
+            "--destination", f"duckdb:///{depot.warehouse.as_posix()}",
+            "--defs-root", str(depot.components), *extra,
+        ])
+
+    depot.add_bundle("2026-03_depot-a")
+    depot.write_doc()
+    depot.write_lance(dict(UP), {"p": {"sources": ["scans"], "hints": {"scans": {**CURSOR, "table_name": "scans_v1"}}}})
+    depot.ingest(depot.load(), "2026-03_depot-a")
+    first = dlt_run()
+    assert first.exit_code == 0, first.output
+    assert depot.query("select count(*) from raw.scans_v1") == [(5,)]
+
+    depot.write_lance(dict(UP), {"p": {"sources": ["scans"], "hints": {"scans": dict(CURSOR)}}})
+    refused = dlt_run()
+    assert refused.exit_code != 0
+    assert isinstance(refused.exception, ValueError), refused.output
+    assert "scans_v1" in str(refused.exception) and lance_kind.REFRESH_TAG in str(refused.exception)
+    assert "scans" not in _raw_tables(depot), "the refusal comes before anything is written"
+
+    reset = dlt_run("--refresh")
+    assert reset.exit_code == 0, reset.output
+    assert depot.query("select count(*) from raw.scans") == [(5,)]
+    assert "scans_v1" not in _raw_tables(depot), "drop_resources drops the table under its old name too"
+
+    after = dlt_run()
+    assert after.exit_code == 0, after.output
+    assert depot.query("select count(*) from raw.scans") == [(5,)]
