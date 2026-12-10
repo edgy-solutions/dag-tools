@@ -496,21 +496,32 @@ def build_discovery_sensor(plan: _Plan, job_def: Any) -> Any:
         above = source.files_above_depth
         # Order: tree bundles first, by key (their modified time is unknown at
         # discovery); then zip bundles by (modified, key).
+        unseen = [(pk, ref) for pk, ref in by_partition.items() if pk not in existing]
+        small_keys: List[str] = sorted(
+            ref.key for _, ref in unseen if ref.size is not None and ref.size < d.min_bundle_bytes
+        )
+        small = len(small_keys)
         new: List[Tuple[str, BundleRef]] = sorted(
-            ((pk, ref) for pk, ref in by_partition.items() if pk not in existing),
+            ((pk, ref) for pk, ref in unseen if ref.size is None or ref.size >= d.min_bundle_bytes),
             key=lambda item: (
                 (0, "", item[1].key) if item[1].kind == "tree" else (1, item[1].modified or "", item[1].key)
             ),
         )
+        if small:
+            context.log.info(
+                f"document_tables: {small} new bundle(s) below discovery.min_bundle_bytes="
+                f"{d.min_bundle_bytes} were not requested (e.g. {small_keys[:5]})"
+            )
         if not new:
             return SkipReason(
                 f"no new bundle ({len(by_partition)} listed, {refused} refused, "
-                f"{above} file(s) above the bundle depth)"
+                f"{small} below min_bundle_bytes, {above} file(s) above the bundle depth)"
             )
         batch = new[: d.max_new_partitions_per_tick]
         context.log.info(
             f"document_tables: {len(new)} new bundle(s); requesting {len(batch)} this tick "
-            f"({above} file(s) above the bundle depth are not bundles)"
+            f"({small} below min_bundle_bytes not requested; "
+            f"{above} file(s) above the bundle depth are not bundles)"
         )
         return SensorResult(
             run_requests=[

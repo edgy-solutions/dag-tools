@@ -1077,6 +1077,7 @@ attributes:
     uri: "{{ env('DOCS_LANCE_URI') }}"
   discovery:
     max_new_partitions_per_tick: 25
+    min_bundle_bytes: 0              # bundles listed smaller than this are not discovered (0 skips nothing)
 ```
 
 The component defines:

@@ -389,6 +389,97 @@ def test_a_bundle_key_that_cannot_be_a_partition_key_is_refused_and_counted(exam
         assert "1 refused" in out2.skip_message
 
 
+# --- the discovery floor (discovery.min_bundle_bytes) ------------------------
+
+EMPTY_ZIP = 22  # bytes in an archive with no entries
+
+
+def _plant_zips(c: Path) -> None:
+    """One empty zip and one real zip beside the tree bundles (depth 1)."""
+    root = _bundles(c)
+    syn.write_zip(root / "empty.zip", {})
+    syn.write_zip(root / "real.zip", syn.bundle_files("flat"))
+    assert (root / "empty.zip").stat().st_size == EMPTY_ZIP
+
+
+def _requested(out: "dg.SensorResult") -> set:
+    return {r.partition_key for r in out.run_requests}
+
+
+def test_a_zip_below_the_floor_is_not_discovered_and_the_skip_names_the_count(example):
+    _plant_zips(example)
+    _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=100))
+    defs = _load(example)
+    sensor = defs.get_sensor_def(f"{NAME}_discovery")
+    with dg.instance_for_test() as instance:
+        out = _tick(sensor, instance)
+        assert isinstance(out, dg.SensorResult)
+        assert _requested(out) == set(PARTITIONS) | {"real.zip"}
+        known = set(instance.get_dynamic_partitions(f"{NAME}_bundles"))
+        assert "empty.zip" not in known and "real.zip" in known
+        skip = _tick(sensor, instance)
+        assert isinstance(skip, dg.SkipReason)
+        assert "1 below min_bundle_bytes" in skip.skip_message
+
+
+def test_a_tick_that_requests_runs_names_the_skipped_count(example, monkeypatch):
+    _plant_zips(example)
+    _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=100))
+    defs = _load(example)
+    sensor = defs.get_sensor_def(f"{NAME}_discovery")
+    said: list = []
+    with dg.instance_for_test() as instance:
+        context = dg.build_sensor_context(instance=instance)
+        monkeypatch.setattr(context.log, "info", lambda msg, *a, **k: said.append(str(msg)))
+        out = sensor(context)
+        assert isinstance(out, dg.SensorResult) and out.run_requests
+    tick = [m for m in said if "this tick" in m]
+    assert len(tick) == 1, tick
+    assert "1 below min_bundle_bytes not requested" in tick[0]
+
+
+def test_a_bundle_rewritten_to_reach_the_floor_is_discovered_on_a_later_tick(example):
+    _plant_zips(example)
+    _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=100))
+    defs = _load(example)
+    sensor = defs.get_sensor_def(f"{NAME}_discovery")
+    with dg.instance_for_test() as instance:
+        _tick(sensor, instance)
+        assert isinstance(_tick(sensor, instance), dg.SkipReason)
+        syn.write_zip(_bundles(example) / "empty.zip", syn.bundle_files("flat"))
+        out = _tick(sensor, instance)
+        assert isinstance(out, dg.SensorResult)
+        assert _requested(out) == {"empty.zip"}
+        assert "empty.zip" in set(instance.get_dynamic_partitions(f"{NAME}_bundles"))
+
+
+def test_with_the_default_floor_an_empty_zip_is_still_discovered(example):
+    _plant_zips(example)
+    defs = _load(example)
+    sensor = defs.get_sensor_def(f"{NAME}_discovery")
+    with dg.instance_for_test() as instance:
+        out = _tick(sensor, instance)
+        assert isinstance(out, dg.SensorResult)
+        assert {"empty.zip", "real.zip"} <= _requested(out)
+
+
+def test_a_tree_bundle_of_unknown_size_is_never_skipped_by_the_floor(example):
+    _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=10**12))
+    defs = _load(example)
+    sensor = defs.get_sensor_def(f"{NAME}_discovery")
+    with dg.instance_for_test() as instance:
+        out = _tick(sensor, instance)
+        assert isinstance(out, dg.SensorResult)
+        assert _requested(out) == set(PARTITIONS)
+
+
+def test_a_negative_floor_is_refused_at_load(example):
+    _rewrite(example, lambda a: a["discovery"].update(min_bundle_bytes=-1))
+    with pytest.raises(Exception) as ei:
+        build_component_defs(example)
+    assert "min_bundle_bytes" in _chain_text(ei.value)
+
+
 # --- 6. maintenance ----------------------------------------------------------
 
 

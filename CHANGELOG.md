@@ -10,6 +10,17 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Added
+
+- New key `discovery.min_bundle_bytes` on `DocumentTablesComponent`. The discovery sensor does not request a bundle
+  whose listed size is below it (an empty zip is 22 bytes; a placeholder or a local file still being copied may list
+  as zero bytes). Such a bundle gets no partition, so it is listed again each tick and discovered once it reaches the
+  floor; a bundle of unknown size is never skipped, and a partition launched by hand still ingests. The tick message
+  and the skip reason both count the bundles left out. Default 0, so no default changed; `DiscoveryBlock` gains a
+  field; no signature or export changed.
+
 ## 0.24.0 — 2026-12-08
 
 Cut at `b094afd`, the merge of #214. It carries everything merged since `v0.23.1`: #209, #210, #211 and #214.
