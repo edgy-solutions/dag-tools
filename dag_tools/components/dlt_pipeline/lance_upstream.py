@@ -141,8 +141,9 @@ def resolve_lance_upstream(
         pool_for,
         resolve_destination,
     )
+    from dag_tools.asset_wrappers.sources.lance import UPSTREAM_ORIGIN
 
-    where = "source_config.upstream"
+    where = UPSTREAM_ORIGIN  # the lance kind reads it back off `origin`
     ref = source_config["upstream"]
     if not is_component_upstream(ref) or not isinstance(ref["component"], str) or not ref["component"].strip():
         raise ValueError(

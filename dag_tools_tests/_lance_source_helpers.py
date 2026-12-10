@@ -11,6 +11,7 @@ from dagster.components import build_component_defs
 from dag_tools_tests import documents_synthetic as syn
 
 DOC = "depot"
+PREFIX = ("depot_db", "depot")
 HAS_BUILD_DEFS = hasattr(dg.ComponentLoadContext, "build_defs")
 
 
@@ -43,6 +44,8 @@ class Depot:
     def doc_attrs(self, **extra: Any) -> Dict[str, Any]:
         attrs: Dict[str, Any] = {
             "name": DOC,
+            # The last two parts are the database and the schema a lance pipeline reads.
+            "asset_key_prefix": list(PREFIX),
             "source": {"uri": str(self.bundles), "bundle_depth": 1},
             "mapping": syn.MAPPING,
             "destination": {"uri": "../../../out"},

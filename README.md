@@ -115,6 +115,20 @@ There are **three** ways to size a pipeline's k8s resources, all landing on the 
 2. **`{{ env.VAR }}` templating** inside `op_tags` — Dagster's template resolver fills each value from the environment (verified to resolve at any nesting depth).
 3. **`k8s_resource_env_prefix`** (the `env_sized_ingest` example) — name a single prefix; the component resolves `<PREFIX>_CPU_REQUEST` / `_MEM_REQUEST` / `_CPU_LIMIT` / `_MEM_LIMIT` from the code-location environment at defs-load time (limits default to requests). This mirrors the `resolve_k8s_resource_tags(prefix=...)` pattern used on plain `@asset`s elsewhere and is the least verbose for the common case. Explicit `op_tags` are deep-merged **on top**, so you can name a prefix for resources *and* add node selectors / tolerations (or override one value) in the same block.
 
+**The staging dataset for merge loads: `dest_config.staging`.** A merge load first writes its rows to a staging dataset (schema), then merges them into the destination. dlt names that dataset `<dataset>_staging` by default and creates it, which fails on an account that may not create schemas. `staging` names it instead:
+
+```yaml
+dest_config:
+  drivername: snowflake
+  database: analytics
+  schema: raw
+  staging: LOAD_STAGE        # an existing schema the account can write to
+```
+
+The value is dlt's `staging_dataset_name_layout`: without `%s` it is a fixed name, with `%s` the dataset name replaces it (`"%s_stage"` → `raw_stage`). It applies on every destination this component builds (snowflake, postgresql, clickhouse, databricks, filesystem), and on `staging_config` too. On any other drivername it is refused by name. You can write `dest_config.destination.staging_dataset_name_layout` instead; if you write both, they must be equal, or the definitions fail to load.
+
+A fixed name is shared by every pipeline that writes it. Staging tables are named after the destination tables, so two pipelines that load a table of the same name share one staging table. Run one after the other, they load correctly as long as the table's column types agree; if the types differ, the second merge fails. Run concurrently, one truncates the other's staged rows. Give each pipeline its own staging schema when table names can repeat, or never run those pipelines at the same time.
+
 **Per-pipeline `schedule`.** A pipeline may carry `schedule: {cron: "0 * * * *", enabled: false, timezone: "Europe/Berlin"}` (`cron` required; `enabled` defaults to `false`; `timezone` is passed through only when set; any other key fails the load). The component then emits `<pipeline name>_job` and `<pipeline name>_schedule`. The schedule is created **STOPPED** unless `enabled: true`, and its job selects **explicit asset keys** (exactly that pipeline's assets, never `AssetSelection.all()`). A tick is skipped while a run of the job is still queued or in progress. A `schedule` on a pipeline that produced no assets fails the load. It is built in Python, so it works on the Dagster 1.10.19 floor with no `post_processing`.
 
 **Filtering rows: `row_filters` first, a Python callback when it cannot say it.** `row_filters` is structured YAML, a list of filters per table, and the usual use is a date window:
@@ -441,6 +455,22 @@ pipelines:
 
 Or read any folder of `<table>.lance` datasets: `source_config: {type: lance, uri: s3://bucket/path, storage_options: {...}}`.
 `dagtools dlt run --defs <defs.yaml> --defs-root <root> --destination dev.duckdb` runs either. Needs the `lance` extra (`pip install "edgy-dag-tools[lance]"`; `documents` includes it); `upstream` needs Dagster 1.12.3 or newer.
+
+**Table names.** A lance pipeline names its destination tables by the same rule as a SQL source. The database and the schema come from the key (`.../<database>/<schema>/<table>`): with `upstream`, the last two parts of the component's `asset_key_prefix` (see [docs/DOCUMENT_TABLES.md](docs/DOCUMENT_TABLES.md#asset-keys-the-database-and-the-schema)). `source_config.database` and `source_config.schema` override them. An upstream whose keys have only two parts, with no `source_config.database`, fails the load and names both fixes. For the depot example (`asset_key_prefix: [depot, documents]`) and a destination of database `warehouse`, schema `raw`:
+
+| Destination | Table written | Asset key | |
+|---|---|---|---|
+| DuckDB | `raw.loads` | `dlt/warehouse/raw/loads` | run |
+| Snowflake | `depot__documents__loads` | `dlt/warehouse/raw/depot__documents__loads` | computed by the code, no Snowflake contacted |
+| ClickHouse | `raw___loads` (dlt's own dataset prefix) | `dlt/warehouse/raw___loads` | computed by the code, no ClickHouse contacted |
+
+**Upgrading renames Snowflake tables.** Before this release a lance pipeline wrote `<table>` on every destination. On Snowflake it now writes `<database>__<schema>__<table>`. Other destinations keep their names. dlt does not move data to the new name, and the old table is left in place.
+
+- **A table with an incremental cursor.** dlt keeps the cursor per dataset, not per table, so it would carry over to the new table, and the new table would get only rows after it (measured on DuckDB: none of the five rows already loaded arrived). The run detects this and refuses, before writing anything: `pipeline 'p': dataset 'scans' now loads into '<new>', but dlt loaded it into ['<old>'] and its cursor ... would carry over ...`. To reset, launch one run of that pipeline's assets with the run tag `dag_tools/lance_refresh=drop_resources` (in the UI, add it in the launchpad's tags). That run passes `refresh="drop_resources"` to dlt. dlt drops the tables of every dataset the run loads, under the old name and the new, and resets their cursors. Every row is then reloaded from the Lance datasets, which still hold them. The next untagged run is ordinary and reads only new rows. The tag takes no other value. It applies to every dataset in the run, so select only the refused assets if the pipeline has others. Verified on DuckDB (dropping, reload and the next run). Not run on Snowflake, and selecting a subset of the assets was not run.
+- **A table with no cursor.** Nothing is refused. The next run loads every row into the new table, and the old table stays: drop `<schema>.<table>` yourself once nothing reads it.
+- **`dagtools dlt run`** makes the same check and refuses the same way. `dagtools dlt run ... --refresh` is the dev-loop reset: it passes `refresh="drop_resources"` to dlt, as the run tag does. It is refused with `--extract-only`, and on a pipeline whose source kind is not lance. Verified on DuckDB.
+
+The same applies when you change the database or schema part of an upstream component's `asset_key_prefix` on Snowflake.
 
 ### 5. Restate DLT Data Sync Component
 Instantiate generic Oracle-to-Postgres syncing and auto-chunked Restate acking by writing a single YAML component definition. A pipeline may also declare a `cycle_sensor:` block — the component then emits, alongside the dlt + ack-dispatch assets, an asset job binding them and a sensor that polls the source for unprocessed rows and re-runs the job, driving the read → ack → cycle loop hands-off:
