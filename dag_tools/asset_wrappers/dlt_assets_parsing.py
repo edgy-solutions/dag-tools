@@ -1,7 +1,8 @@
+import copy
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import dlt
 from dlt.extract.source import DltSource
@@ -87,8 +88,80 @@ def process_sources(
         add_element(mapping, database, schema, source.path, table, creds, source_config)
 
 
-def get_destination(credentials: Any, config: Dict[str, Any] = None, vars: Dict[str, Any] = None, database: str = None) -> Any:
+STAGING_KEY = "staging"
+"""The ``dest_config`` key that names dlt's staging dataset (merge loads)."""
+
+STAGING_LAYOUT = "staging_dataset_name_layout"
+"""The dlt destination parameter ``STAGING_KEY`` sets."""
+
+
+def staging_dataset_layout(
+    credentials: Any, config: Optional[Dict[str, Any]], config_name: str = "dest_config"
+) -> Tuple[Any, Dict[str, Any], Optional[str]]:
+    """Take ``<config_name>.staging`` out of the connection parameters.
+
+    Returns ``(credentials, config, staging)``: ``credentials`` (a shallow copy
+    when its ``query`` carried ``staging``, without it), a copy of ``config``
+    (the ``destination`` block) with ``staging_dataset_name_layout`` set from
+    the key, and the key's value (``None`` when it was not written).
+    Neither argument is mutated, so a caller that builds one credentials object
+    and calls ``get_destination`` twice sees the key both times.
+
+    ``config_to_credentials`` routes every key a credentials class does not
+    declare into ``query``, which a connection-string class turns into URL
+    parameters for the driver; no class declares ``staging``, so that is where
+    the key arrives. An attribute ``credentials.staging`` set by a caller of
+    this function is read as the same key.
+
+    An explicit ``destination.staging_dataset_name_layout`` is the operator's
+    own spelling of the same setting: equal values load, different values are
+    refused with both keys named, because either choice would silently drop
+    one of the two documents' intent.
+    """
     config = dict(config or {})
+    query = getattr(credentials, "query", None)
+    from_query = query.get(STAGING_KEY) if isinstance(query, Mapping) else None
+    from_attribute = getattr(credentials, STAGING_KEY, None)
+    if from_query is not None and from_attribute is not None and from_query != from_attribute:
+        raise ValueError(
+            f"{config_name}.{STAGING_KEY} is {from_query!r} but the credentials "
+            f"object's own `staging` attribute is {from_attribute!r}; they name the "
+            "same staging dataset, so they must agree."
+        )
+    staging = from_query if from_query is not None else from_attribute
+    if isinstance(query, Mapping) and STAGING_KEY in query:
+        credentials = copy.copy(credentials)
+        credentials.query = {k: v for k, v in query.items() if k != STAGING_KEY}
+    if staging is None:
+        return credentials, config, None
+
+    explicit = config.get(STAGING_LAYOUT)
+    if explicit is not None and explicit != staging:
+        raise ValueError(
+            f"{config_name}.{STAGING_KEY} is {staging!r} and "
+            f"{config_name}.destination.{STAGING_LAYOUT} is {explicit!r}. Both name "
+            "dlt's staging dataset for merge loads; write one of them, or make "
+            "them equal."
+        )
+    config[STAGING_LAYOUT] = staging
+    return credentials, config, staging
+
+
+def get_destination(
+    credentials: Any,
+    config: Dict[str, Any] = None,
+    vars: Dict[str, Any] = None,
+    database: str = None,
+    config_name: str = "dest_config",
+) -> Any:
+    """Build the dlt destination ``credentials.drivername`` names.
+
+    ``config`` is the ``destination`` block of ``config_name`` (``dest_config``
+    or ``staging_config``), passed to dlt as destination parameters.
+    ``<config_name>.staging`` names dlt's staging dataset on every destination
+    built here; see ``staging_dataset_layout``.
+    """
+    credentials, config, staging = staging_dataset_layout(credentials, config, config_name)
     vars = vars or {}
 
     if using_dagster_dev():
@@ -112,27 +185,17 @@ def get_destination(credentials: Any, config: Dict[str, Any] = None, vars: Dict[
                 os.environ[f"{database.upper()}_PIPELINE__NORMALIZE__{section.upper()}__{key.upper()}"] = value
         del config["normalize"]
 
-    # `staging_dataset_name_layout` is a DESTINATION parameter, so it arrives in
-    # `config` with every other one. It used to be read off the credentials
-    # object as `credentials.staging`, and no credentials object this library can
-    # build has ever carried that attribute: `config_to_credentials` setattrs
-    # the connection parts and the fields the credentials class declares, and
-    # routes everything else into `creds.query`, and dlt's own
-    # SnowflakeCredentials declares no such field (measured at 1.30.0;
-    # `staging_dataset_name_layout` is a field of the CLIENT configuration, which
-    # is what `**config` feeds). So the snowflake arm
-    # raised AttributeError on every call it ever received -- which the `except`
-    # below then swallowed, handing back a FILESYSTEM destination. Nothing could
-    # reach it until 0.19.x anyway, because the name `SnowflakeCredentials` was
-    # not imported and `config_to_credentials` raised NameError first.
-    #
-    # The attribute is still honoured if something outside this library sets it,
-    # so a caller that does keeps working unchanged; an explicit key in `config`
-    # wins, because that is the operator's own spelling of the same setting.
-    if credentials.drivername == "snowflake":
-        _legacy_layout = getattr(credentials, "staging", None)
-        if _legacy_layout is not None:
-            config.setdefault("staging_dataset_name_layout", _legacy_layout)
+    # `<config_name>.staging` names dlt's staging dataset -- the schema a merge
+    # load writes its rows to before merging them into the dataset. That has
+    # been its meaning since the dlt code arrived in this library, when
+    # `config_to_credentials` set every key as an attribute and the snowflake
+    # arm passed `credentials.staging` to dlt as `staging_dataset_name_layout`.
+    # A later change routed undeclared keys into `credentials.query` instead,
+    # so the key became a driver connection parameter, the layout stayed at
+    # dlt's default `<dataset>_staging`, and a merge load issued CREATE SCHEMA
+    # for a schema the operator never named. `staging_dataset_layout` (above)
+    # restores the meaning for every destination below: each one's dlt client
+    # keeps a staging dataset (measured at dlt 1.30.0).
 
     try:
         if credentials.drivername == "postgresql":
@@ -170,6 +233,16 @@ def get_destination(credentials: Any, config: Dict[str, Any] = None, vars: Dict[
         raise RuntimeError(
             f"could not instantiate the {credentials.drivername!r} destination: {e}"
         ) from e
+
+    if staging is not None:
+        # A bare "filesystem" string carries no parameters, so the staging
+        # dataset the operator named would be dropped without a word.
+        raise ValueError(
+            f"{config_name}.{STAGING_KEY} is {staging!r}, but drivername "
+            f"{credentials.drivername!r} is not a destination this library builds "
+            "(postgresql, snowflake, filesystem, clickhouse, databricks), so there "
+            "is no staging dataset to name. Remove the key."
+        )
 
     # An UNRECOGNISED drivername still returns the bare string "filesystem", as
     # it always has: AGENTS.md 4q records the behaviour, and the SystemLink and
@@ -601,6 +674,7 @@ def _units_from_mapping(
         staging = get_destination(
             config_to_credentials(staging_config),
             staging_config.get("destination", {}), vars=ENV_VARS,
+            config_name="staging_config",
         )
 
     units = []

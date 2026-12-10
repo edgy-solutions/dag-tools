@@ -66,6 +66,29 @@ it back are named.
 - The depot example's component sets `asset_key_prefix: [depot, documents]`; its assets are now
   `depot/documents/<table>` (were `document_tables_example/<table>`).
 
+### Changed
+
+- `dest_config.staging` names dlt's staging dataset for merge loads again. It had become a driver connection parameter
+  (a URL query parameter on Snowflake and Postgres), so a merge load staged in dlt's default `<dataset>_staging` and
+  issued CREATE SCHEMA for it, which fails on an account that may not create schemas. `staging: X` now sets dlt's
+  `staging_dataset_name_layout` to X on every destination the dlt component builds (snowflake, postgresql, clickhouse,
+  databricks, filesystem), and on `staging_config` the same way; `%s` in the value is replaced with the dataset name.
+  `staging` is no longer sent to the driver. On any other drivername the key now fails the code location's load,
+  naming the key, where before it was dropped. If `dest_config.destination.staging_dataset_name_layout` is also
+  written, the two must be equal; different values fail the load, naming both keys. A `credentials.staging` attribute
+  set by a caller of `get_destination` follows the same rule; it used to lose silently to the explicit key. A fixed
+  name is shared by every pipeline that uses it: same-named tables share one staging table, and a merge fails when
+  their column types differ or when two such pipelines run at once (README, "The staging dataset for merge loads").
+  A pipeline without the key is unchanged.
+  - **Signatures:** `get_destination` gains the keyword `config_name` (default `"dest_config"`), used only in error
+    messages; existing calls are unchanged.
+  - **Exports:** `staging_dataset_layout`, `STAGING_KEY` and `STAGING_LAYOUT` are new in
+    `dag_tools.asset_wrappers.dlt_assets_parsing`; none is removed.
+  - **Defaults:** none changed. With no `staging` key, dlt's own `<dataset>_staging` still applies.
+  - **Not verified by anyone:** a merge load on a real Snowflake (or any destination other than DuckDB) with
+    `staging` set. The Snowflake behaviour is shown on dlt's resolved client configuration and connection URL; the
+    load itself was run only on DuckDB.
+
 ## 0.24.0 — 2026-12-08
 
 Cut at `b094afd`, the merge of #214. It carries everything merged since `v0.23.1`: #209, #210, #211 and #214.
