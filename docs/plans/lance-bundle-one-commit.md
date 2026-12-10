@@ -1,8 +1,11 @@
 # Lance writer: write each table's bundle as one commit
 
-Status: proposal. No code yet. Measured on a spike that is not part of the repository.
+Status: accepted 2026-12-09, with the architect's three rulings recorded under "Rulings" at
+the end. D1 differs from the recommendation the note made. Nothing is built yet; the build
+comes in a later release, when Chris says so. The measurements come from a spike that is not
+part of the repository.
 
-The decisions this note asks for are listed under "Decisions" at the end.
+The note proposes one commit **per table**. It does not propose one commit across tables.
 
 ## Problem
 
@@ -113,8 +116,8 @@ were the same in all three environments:
 - **Atomicity across tables.** Each table is its own Lance dataset with its own manifest.
   Lance 14 and 15 offer no commit that spans datasets. A reader that joins two tables can
   still see bundle `k` new in one and old in the other, for the time between the two
-  commits. The lance dlt source's guarantee ("a load sees complete bundles") is about one
-  table at a time, so it would no longer need the pool. A cross-table reader still would.
+  commits. A load needs a bundle to be whole across its tables, so **the shared pool is
+  kept** (D1). The pool is what guarantees it, by stopping a load from overlapping an ingest.
 - **Safe concurrency on S3.** Conflict detection is only as good as the store's commit.
   S3 needs a commit lock or conditional writes, as now. Nothing here was run on S3.
 - **A reason to raise `write_concurrency` by default.** Different bundles do commit
@@ -164,14 +167,28 @@ cap is raised.
   is replaced correctly: the other bundles' rows survive.
 - **Unchanged behaviour.** The existing idempotence and blob tests pass unchanged.
 
-## Decisions
+## Rulings
 
-- **D1.** Is cross-table consistency needed by any reader? If yes, it needs a design of its
-  own, perhaps a bundle-completion marker table written last. Lance does not provide it.
-  Recommendation: no. Record the limit.
-- **D2.** After this change, should `write_concurrency > 1` stop being refused alongside a
-  cursor on a lance source with an upstream? Recommendation: no. Keep the refusal until
-  concurrent commits are measured on the deployment's object store.
-- **D3.** On `CommitConflictError`, should the writer retry by reopening, recomputing the
-  touched fragments and committing again, or fail the run? Recommendation: fail the run for
-  now, because a conflict today means a second writer of the same bundle.
+The architect ruled on 2026-12-09. Each ruling below gives the question as the note put it,
+the recommendation, and the ruling.
+
+- **D1. Consistency across tables.** The question was whether any reader needs a bundle to be
+  whole across its tables. The recommendation was no, recording the gap as a limit.
+
+  **Ruled differently from the recommendation: a load does need it, so the shared pool
+  stays.** One commit per table is still worth building, because it keeps each table safe
+  from half-written bundles and from partial data after a crash. It does not make a bundle
+  appear in all its tables at once. The pool guarantees that today, by stopping a load from
+  overlapping an ingest.
+
+  This is recorded as a limit of the one-commit change, and it is the reason the pool is
+  kept. Dropping the pool is a separate decision, for when someone needs ingest and load to
+  run together.
+- **D2. `write_concurrency > 1` with a cursor on a lance source with an upstream.**
+  **Ruled as recommended: keep refusing it.** One commit per table does not remove the reason
+  for the refusal. Bundles could still commit out of order, and a cursor could skip one for
+  good. Revisit only after concurrent commits are measured on the deployment's object store.
+- **D3. A commit conflict (`CommitConflictError`).** **Ruled as recommended: fail the run;
+  no retry inside the write.** With one writer per destination, a conflict means a second
+  writer exists that shouldn't, and a silent retry would hide that. A bundle is safe to
+  re-run, so the normal run retry covers a genuine transient failure.
