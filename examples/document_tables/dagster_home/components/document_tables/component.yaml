@@ -1,9 +1,16 @@
 type: dag_tools.DocumentTablesComponent
 
 attributes:
-  # Names the default asset key prefix, the partitions, both jobs and the
-  # sensor: document_tables_example_ingest, ..._maintenance, ..._discovery.
+  # Names the partitions, both jobs and the sensor:
+  # document_tables_example_ingest, ..._maintenance, ..._discovery.
   name: document_tables_example
+
+  # The assets are depot/documents/<table>. The prefix's last two parts are the
+  # database and the schema of every table here: a lance pipeline reading them
+  # names its warehouse tables from these, as it does for a SQL source's key
+  # (on Snowflake, depot__documents__<table>). Without it the keys would be
+  # document_tables_example/<table>, which names no database.
+  asset_key_prefix: [depot, documents]
 
   source:
     # Relative to this directory. Each directory one level under it is a

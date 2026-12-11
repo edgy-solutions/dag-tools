@@ -1718,6 +1718,15 @@ def dlt_run(
             "writing anywhere."
         ),
     ),
+    refresh: bool = typer.Option(
+        False, "--refresh",
+        help=(
+            "lance sources only: drop the tables and reload every row, resetting "
+            "the cursor (dlt refresh=drop_resources), as the run tag "
+            "dag_tools/lance_refresh=drop_resources does for the asset. Without it "
+            "a run whose cursor would carry over to a renamed table is refused."
+        ),
+    ),
     defs_root: Optional[str] = _DEFS_ROOT_OPTION,
     env_file: Optional[str] = _ENV_FILE_OPTION,
 ):
@@ -1726,6 +1735,10 @@ def dlt_run(
     from dag_tools.dlt_dev import DefsError, build_runnables_from_defs
 
     _load_env_file_or_exit(env_file)
+    if refresh and extract_only:
+        typer.secho("--refresh drops destination tables; --extract-only writes nowhere. Pick one.",
+                    fg=typer.colors.RED)
+        raise typer.Exit(code=2)
     try:
         runnables = build_runnables_from_defs(
             defs,
@@ -1746,7 +1759,7 @@ def dlt_run(
             f"({len(unit.tables)} table(s))",
             fg=typer.colors.BLUE,
         )
-        info = unit.extract() if extract_only else unit.run()
+        info = unit.extract() if extract_only else unit.run(refresh=refresh)
         typer.echo(str(info))
 
 

@@ -38,6 +38,7 @@ INGESTED_AT_COLUMN = "ingested_at"
 SYSTEM_COLUMNS = ("doc_id", "row_id", "source_bundle", "source_file", "publish_period", INGESTED_AT_COLUMN)
 #: The table every bad document is written to. A mapping may not declare it.
 REJECTS_TABLE = "_rejects"
+REJECTS_COLUMNS = ("doc_id", "source_bundle", "source_file", "publish_period", "error", INGESTED_AT_COLUMN)
 #: Suffixes a ``file`` column emits beside itself.
 FILE_SUFFIXES = ("_ref", "_member", "_resolution", "_bytes", "_sha256")
 PROBE_SUFFIXES = ("_format", "_width", "_height")
@@ -388,8 +389,38 @@ class PublishPeriodSpec(_Strict):
         return v
 
 
+class LineageColumnSpec(_Strict):
+    """One column derived from the bundle's name or key, the same value on every row of the bundle."""
+
+    from_: Literal["bundle_name", "bundle_key"] = Field(alias="from")
+    regex: str
+    type: str = "string"
+
+    @field_validator("regex")
+    @classmethod
+    def _compiles(cls, v: str) -> str:
+        try:
+            re.compile(v)
+        except re.error as e:
+            raise ValueError(f"regex does not compile: {e}") from e
+        return v
+
+    @field_validator("type")
+    @classmethod
+    def _scalar_type(cls, v: str) -> str:
+        allowed = tuple(t for t in SCALAR_TYPES if t != "timestamp")
+        if v not in allowed:
+            raise ValueError(f"unknown type {v!r}; one of {', '.join(allowed)}")
+        return v
+
+
 class LineageBlock(_Strict):
     publish_period: Optional[PublishPeriodSpec] = None
+    columns: Dict[str, LineageColumnSpec] = Field(
+        default_factory=dict,
+        description="Extra columns on every table and on `_rejects`, derived from the bundle's name or key, "
+        "placed after the system columns in declaration order.",
+    )
 
 
 RowsSpec = Union[str, List[RowLevel]]
@@ -887,6 +918,14 @@ def validate_mapping(doc: MappingDoc) -> None:
         if ix.scope is not None:
             scoped.add(iname)
 
+    for lname in doc.lineage.columns:
+        lw = f"lineage.columns.{lname}"
+        if not _IDENT_RE.match(lname):
+            p.add(lw, "a column name must be an identifier")
+        if lname in SYSTEM_COLUMNS:
+            p.add(lw, f"{lname!r} is added to every table and cannot be declared")
+        if lname in REJECTS_COLUMNS:
+            p.add(lw, f"{lname!r} is a column of {REJECTS_TABLE!r}")
     for tname, tb in doc.tables.items():
         where = f"tables.{tname}"
         if tname == REJECTS_TABLE:
@@ -946,6 +985,9 @@ def validate_mapping(doc: MappingDoc) -> None:
             if name in seen or (name in SYSTEM_COLUMNS and name not in tb.columns):
                 p.add(where, f"column {name!r} is produced twice (a file column's companions collide)")
             seen.add(name)
+        for lname in doc.lineage.columns:
+            if lname in seen:
+                p.add(f"lineage.columns.{lname}", f"collides with a column of table {tname!r}")
         if tb.row_id is not None:
             fields = template_fields(tb.row_id)
             if not fields:

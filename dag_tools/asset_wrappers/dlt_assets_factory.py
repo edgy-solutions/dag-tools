@@ -617,6 +617,45 @@ def destination_asset_key(
     return key
 
 
+def destination_table_name(
+    dest_driver: Optional[str], database: str, schema: str, table: str
+) -> str:
+    """The table a source table ``(database, schema, table)`` is written to on ``dest_driver``.
+
+    The one naming rule every source kind applies, so two sources with one table name
+    never land on one destination table:
+
+    - **snowflake**: ``<database>__<schema>__<table>`` (dots in the database become
+      ``_``), or ``<schema>__<table>`` when the schema already carries the database
+      (it contains ``__``).
+    - **clickhouse**: the table keeps its name here; dlt itself writes
+      ``<dataset>___<table>``, and :func:`destination_asset_key` names the key that way.
+    - **every other destination**: the table keeps its name, under the pipeline's dataset.
+
+    ``database`` and ``schema`` are the SOURCE's, i.e. the two segments before the table
+    in its upstream asset key.
+    """
+    if dest_driver == "snowflake":
+        if "__" in schema:
+            return f"{schema}__{table}"
+        return f"{database.replace('.', '_')}__{schema}__{table}"
+    return table
+
+
+def apply_destination_naming(
+    source: Any, dest_driver: Optional[str], database: str, schema: str
+) -> None:
+    """Hint each resource of ``source`` onto :func:`destination_table_name`.
+
+    The resource keeps its name (hints, cursors and dlt state are keyed by it); only the
+    table it is written to changes, and only on a destination whose rule renames it.
+    """
+    for resource in source.resources.values():
+        table = destination_table_name(dest_driver, database, schema, resource.name)
+        if table != resource.name:
+            resource.apply_hints(table_name=table)
+
+
 def _distinction_part(value: Any, field: str) -> str:
     """Refuse by NAME rather than by ``AttributeError``.
 

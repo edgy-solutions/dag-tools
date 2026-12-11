@@ -12,15 +12,6 @@ it back are named.
 
 ## Unreleased
 
-### Added
-
-- New key `discovery.min_bundle_bytes` on `DocumentTablesComponent`. The discovery sensor does not request a bundle
-  whose listed size is below it (an empty zip is 22 bytes; a placeholder or a local file still being copied may list
-  as zero bytes). Such a bundle gets no partition, so it is listed again each tick and discovered once it reaches the
-  floor; a bundle of unknown size is never skipped, and a partition launched by hand still ingests. The tick message
-  and the skip reason both count the bundles left out. Default 0, so no default changed; `DiscoveryBlock` gains a
-  field; no signature or export changed.
-
 ### Changed
 
 - **Python 3.13 is now tested.** The classifiers have claimed 3.13, but CI's blocking matrix stopped at 3.12, because
@@ -29,6 +20,128 @@ it back are named.
   version that no blocking job runs. The `dev` extra installs pgserver only below 3.13, because pgserver ships no
   3.13 wheel; on 3.13 the two Postgres write-then-read tests skip and say why. Dependencies: `dev` marks pgserver
   `python_version < '3.13'`. No signature, export or default changed.
+
+## 0.25.0 — 2026-12-10
+
+Cut at `a6b47de`, the merge of #219. It carries everything merged since `v0.24.0`: #215, #216 and #219. #216 is a
+design note only.
+
+### Upgrading
+
+- **Lance pipelines on Snowflake rename their tables** to `<database>__<schema>__<table>` (were `<table>`), as SQL
+  pipelines already write. Their asset keys change with them. dlt does not move data, and the old tables stay in place.
+- **The first run of a renamed table that has an incremental cursor is refused** before it writes anything. The
+  cursor would carry over to the new table and its history would be missed.
+- **One run tagged `dag_tools/lance_refresh=drop_resources` resets it.** It drops the tables of every dataset in the
+  run, resets their cursors and reloads every row. Locally, `dagtools dlt run --refresh` does the same. A table with
+  no cursor is not refused; it reloads into the new table, and you drop the old one once nothing reads it. The README's
+  "Reading Lance datasets" has the steps.
+- **SystemLink is the exception to the naming rule.** The SystemLink Test Monitor source kind names its tables
+  `<table_prefix><resource>` on every destination, as before. Nothing of it is renamed.
+- A lance pipeline with `upstream` takes its database and schema from its `asset_key_prefix`. A one-part prefix with
+  two-part upstream keys now fails the load unless `source_config.database` is set (see Changed).
+- `dest_config.staging` now names dlt's staging dataset instead of reaching the driver. On a drivername the dlt
+  component does not build, the key now fails the load (see Changed).
+
+### Summary
+
+- **Signatures:** all additive; existing calls are unchanged.
+  - `get_destination` gains the keyword `config_name`.
+  - `SourceKind.local_run_kwargs` is new.
+  - `DltRunnable` gains the fields `kind` and `config`, and `run(refresh=False)`.
+  - `rejects_schema()` gains an optional `doc`.
+- **Fields:** `DiscoveryBlock.min_bundle_bytes` and `BundleStats.lineage_columns_unmatched` are new.
+- **Exports:** seven are new and none is removed.
+  - `destination_table_name` and `apply_destination_naming` in `dag_tools.asset_wrappers.dlt_assets_factory`
+  - `staging_dataset_layout`, `STAGING_KEY` and `STAGING_LAYOUT` in `dag_tools.asset_wrappers.dlt_assets_parsing`
+  - `lineage_values_for` in `dag_tools.documents.engine`
+  - `REJECTS_COLUMNS` in `dag_tools.documents.mapping`
+- **Defaults:** one changed. With `upstream`, a one-part `asset_key_prefix` gave the placeholder database `lance`; it
+  is now a load error unless `source_config.database` is set. The new keys default to doing nothing
+  (`discovery.min_bundle_bytes: 0`, `lineage.columns` empty).
+- **Behaviour without a changed default:** the Snowflake table names and the refused first run above, and
+  `dest_config.staging` above.
+
+**Not verified by anyone.**
+
+- The Lance source loading to Snowflake was run at one site on 0.24.0. The new table names on Snowflake and ClickHouse, and the staging change on a real warehouse, come from the code, not from a run.
+- The moved-cursor refusal, the tagged reset run and `dagtools dlt run --refresh` were run on DuckDB only.
+- The 0.24.0 list still stands, except that one site has now loaded the Lance source to Snowflake.
+
+### Added
+
+- New key `discovery.min_bundle_bytes` on `DocumentTablesComponent`. The discovery sensor does not request a bundle
+  whose listed size is below it (an empty zip is 22 bytes; a placeholder or a local file still being copied may list
+  as zero bytes). Such a bundle gets no partition, so it is listed again each tick and discovered once it reaches the
+  floor; a bundle of unknown size is never skipped, and a partition launched by hand still ingests. The tick message
+  and the skip reason both count the bundles left out. Default 0, so no default changed; `DiscoveryBlock` gains a
+  field; no signature or export changed.
+- `lineage.columns` in a document mapping: columns derived from the bundle's name or key (`from`, `regex`, optional
+  scalar `type`), added to every table, member tables and `_rejects` included. The value is the named group `value`,
+  else group 1, else the whole match. No match (or a value that does not coerce) is null, and the bundle's `_rejects`
+  materialization lists those columns once as `lineage_columns_unmatched`. A name that collides with a system,
+  `_rejects` or mapped column fails the load. **Declaring, removing or retyping one is a schema change**: a
+  destination that already holds the tables refuses the run with `SchemaMismatch`. Default empty, so no default or
+  schema changed. New exports: `lineage_values_for` (`dag_tools.documents.engine`) and `REJECTS_COLUMNS`
+  (`dag_tools.documents.mapping`). New field `BundleStats.lineage_columns_unmatched`. `rejects_schema()` gains an
+  optional `doc` argument; existing calls are unchanged.
+- `DocumentTablesComponent` records each table's origin as metadata, `origin/database` and `origin/schema` (the last
+  two parts of `asset_key_prefix`, lower-cased; no database with a one-part prefix), on the asset definition and on
+  each materialization. Metadata only; no signature, export or default changed.
+- New exports `destination_table_name` and `apply_destination_naming` in `dag_tools.asset_wrappers.dlt_assets_factory`:
+  the destination naming rule the SQL kind applied inline, now applied by the SQL and lance kinds.
+- New run tag `dag_tools/lance_refresh=drop_resources` for lance pipelines. A run that carries it passes
+  `refresh="drop_resources"` to dlt: the tables of every dataset in the run are dropped, their cursors reset, and
+  every row is reloaded. Any other value fails the run. No signature or default changed.
+- `dagtools dlt run --refresh`: the same reset for the local dev loop. Refused with `--extract-only` and on a
+  pipeline whose source kind is not lance. New method `SourceKind.local_run_kwargs(pipeline=, source=, tables=,
+  config=, refresh=)` returns the extra `pipeline.run` keyword arguments for a local run (the lance kind makes the
+  moved-cursor check there). `DltRunnable` gains the fields `kind` and `config` (default `None`) and
+  `run(refresh=False, **kwargs)`; explicit keyword arguments still win. Signatures extended, existing calls unchanged;
+  no export or default changed.
+
+### Changed
+
+- **Lance pipelines on Snowflake write `<database>__<schema>__<table>`, as SQL pipelines do. This renames their
+  tables**: before, they wrote `<table>`. The asset keys change with them (`dlt/<db>/<schema>/<database>__<schema>__<table>`).
+  dlt leaves the old tables in place. Other destinations keep their names. A table with an incremental cursor would
+  keep that cursor under the new name and miss its history, so such a run is now refused before it writes
+  (`... now loads into ..., but dlt loaded it into [...] and its cursor ... would carry over`); reset with one run
+  tagged `dag_tools/lance_refresh=drop_resources`. A table without a cursor reloads; drop the old table yourself. The
+  README's "Reading Lance datasets" has the steps. `dagtools dlt run` makes the same check; its reset is the new
+  `--refresh` option.
+- **A lance pipeline with `upstream` takes its database and schema from the last two parts of the component's
+  `asset_key_prefix`.** Before, a two-part key got the placeholder database `lance`. Now an upstream whose keys have
+  two parts fails the load, naming both fixes (a two-part prefix, or `source_config.database`), unless
+  `source_config.database` is set. A component with the default `asset_key_prefix` (`[<name>]`) read through
+  `upstream` therefore needs one of them. `source_config.database` and `source_config.schema` still override. A
+  two-part key from `source_keys` without `upstream` keeps the placeholder. No signature or export changed; the
+  default for an upstream with a one-part prefix went from the placeholder to a load error.
+- Every lance run now asks dlt to sync its state and schema from the destination before loading
+  (`pipeline.sync_destination()`), to make the check above on a fresh working directory too.
+- The depot example's component sets `asset_key_prefix: [depot, documents]`; its assets are now
+  `depot/documents/<table>` (were `document_tables_example/<table>`).
+
+- `dest_config.staging` names dlt's staging dataset for merge loads again. It had become a driver connection parameter
+  (a URL query parameter on Snowflake and Postgres), so a merge load staged in dlt's default `<dataset>_staging` and
+  issued CREATE SCHEMA for it, which fails on an account that may not create schemas. `staging: X` now sets dlt's
+  `staging_dataset_name_layout` to X on every destination the dlt component builds (snowflake, postgresql, clickhouse,
+  databricks, filesystem), and on `staging_config` the same way; `%s` in the value is replaced with the dataset name.
+  `staging` is no longer sent to the driver. On any other drivername the key now fails the code location's load,
+  naming the key, where before it was dropped. If `dest_config.destination.staging_dataset_name_layout` is also
+  written, the two must be equal; different values fail the load, naming both keys. A `credentials.staging` attribute
+  set by a caller of `get_destination` follows the same rule; it used to lose silently to the explicit key. A fixed
+  name is shared by every pipeline that uses it: same-named tables share one staging table, and a merge fails when
+  their column types differ or when two such pipelines run at once (README, "The staging dataset for merge loads").
+  A pipeline without the key is unchanged.
+  - **Signatures:** `get_destination` gains the keyword `config_name` (default `"dest_config"`), used only in error
+    messages; existing calls are unchanged.
+  - **Exports:** `staging_dataset_layout`, `STAGING_KEY` and `STAGING_LAYOUT` are new in
+    `dag_tools.asset_wrappers.dlt_assets_parsing`; none is removed.
+  - **Defaults:** none changed. With no `staging` key, dlt's own `<dataset>_staging` still applies.
+  - **Not verified by anyone:** a merge load on a real Snowflake (or any destination other than DuckDB) with
+    `staging` set. The Snowflake behaviour is shown on dlt's resolved client configuration and connection URL; the
+    load itself was run only on DuckDB.
 
 ## 0.24.0 — 2026-12-08
 

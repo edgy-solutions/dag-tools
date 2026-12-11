@@ -1821,7 +1821,7 @@ wheels = [
 
 [[package]]
 name = "edgy-dag-tools"
-version = "0.24.0"
+version = "0.25.0"
 source = { editable = "." }
 dependencies = [
     { name = "clickhouse-connect" },

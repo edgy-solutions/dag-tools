@@ -3,7 +3,7 @@
 Two defects, one of which hid the other.
 
 The snowflake arm read ``credentials.staging``, and no credentials object
-this library builds has ever carried that attribute -- so the arm raised
+this library built at the time carried that attribute -- so the arm raised
 ``AttributeError`` on every call it ever received. The surrounding
 ``except`` then PRINTED the error and fell through to ``return
 "filesystem"``, so a snowflake load silently became a filesystem load,
@@ -134,17 +134,27 @@ def test_a_credentials_object_carrying_staging_is_still_honoured(monkeypatch):
     assert seen["config"]["staging_dataset_name_layout"] == "legacy_layout"
 
 
-def test_an_explicit_config_key_wins_over_the_legacy_attribute(monkeypatch):
-    """The operator's own spelling of the setting beats the attribute, so
-    the compatibility fallback cannot override a document that names it."""
-    seen = _recorder(monkeypatch)
+def test_a_legacy_attribute_that_disagrees_with_the_explicit_key_is_refused(monkeypatch):
+    """The attribute is ``dest_config.staging`` by another route, so it follows
+    that key's rule (test_dlt_staging_dataset.py): equal loads, different is
+    refused. It used to lose silently to the explicit key."""
+    _recorder(monkeypatch)
     creds = config_to_credentials(dict(SNOWFLAKE))
     creds.staging = "legacy_layout"
 
-    dlt_assets_parsing.get_destination(
-        creds, {"staging_dataset_name_layout": "explicit"}
-    )
-    assert seen["config"]["staging_dataset_name_layout"] == "explicit"
+    with pytest.raises(ValueError, match="staging_dataset_name_layout"):
+        dlt_assets_parsing.get_destination(
+            creds, {"staging_dataset_name_layout": "explicit"}
+        )
+
+
+def test_a_legacy_attribute_equal_to_the_explicit_key_loads(monkeypatch):
+    seen = _recorder(monkeypatch)
+    creds = config_to_credentials(dict(SNOWFLAKE))
+    creds.staging = "same"
+
+    dlt_assets_parsing.get_destination(creds, {"staging_dataset_name_layout": "same"})
+    assert seen["config"]["staging_dataset_name_layout"] == "same"
 
 
 def test_no_staging_attribute_means_no_such_key_is_sent(monkeypatch):

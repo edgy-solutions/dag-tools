@@ -130,6 +130,8 @@ class BundleStats:
     attachment_bytes: int = 0
     publish_period: Optional[str] = None
     publish_period_unmatched: bool = False
+    #: lineage columns whose regex matched nothing (or whose value would not coerce): null for this bundle
+    lineage_columns_unmatched: List[str] = field(default_factory=list)
     unexpanded_zips: List[str] = field(default_factory=list)
     duration_seconds: float = 0.0
 
@@ -740,6 +742,8 @@ class CompiledMapping:
     expected_paths: Optional[Set[str]]
     #: ``expected_paths`` with key quoting ignored, to recognise a spelling difference
     expected_spellings: Optional[Set[str]] = None
+    #: ``lineage.columns`` in declaration order: (name, source, regex, scalar type)
+    lineage: List[Tuple[str, str, "re.Pattern[str]", str]] = field(default_factory=list)
 
     @property
     def table_names(self) -> List[str]:
@@ -804,7 +808,11 @@ def _system_fields(pa: Any, with_row_id: bool) -> List[Any]:
     return out
 
 
-def rejects_schema() -> Any:
+def _lineage_fields(pa: Any, doc: MappingDoc) -> List[Any]:
+    return [pa.field(n, _arrow_type(pa, s.type)) for n, s in doc.lineage.columns.items()]
+
+
+def rejects_schema(doc: Optional[MappingDoc] = None) -> Any:
     pa = _pa()
     return pa.schema(
         [
@@ -815,6 +823,7 @@ def rejects_schema() -> Any:
             pa.field("error", pa.string()),
             pa.field("ingested_at", pa.timestamp("us", tz="UTC")),
         ]
+        + (_lineage_fields(pa, doc) if doc is not None else [])
     )
 
 
@@ -873,7 +882,7 @@ def compile_mapping(doc: MappingDoc) -> CompiledMapping:
         rows = _guard(f"{w}.rows", _Rows, tb.rows, reader) if tb.rows is not None else None
         tvars = [(vn, _guard(f"{w}.vars.{vn}", reader.compile, ve)) for vn, ve in tb.vars.items()]
         cols: List[Tuple[str, Any, int]] = []
-        fields = _system_fields(pa, tb.row_id is not None)
+        fields = _system_fields(pa, tb.row_id is not None) + _lineage_fields(pa, doc)
         blob_cols: List[str] = []
         for cname, c in tb.columns.items():
             cw = f"{w}.columns.{cname}"
@@ -960,8 +969,9 @@ def compile_mapping(doc: MappingDoc) -> CompiledMapping:
         reader=reader,
         indexes=indexes,
         tables=tables,
-        rejects_schema=rejects_schema(),
+        rejects_schema=rejects_schema(doc),
         period_regex=re.compile(pp.regex) if pp else None,
+        lineage=[(n, s.from_, re.compile(s.regex), s.type) for n, s in doc.lineage.columns.items()],
         expected_paths=set(doc.expected_paths) if doc.expected_paths and doc.on_unknown_path != "ignore" else None,
         expected_spellings=(
             {path_spelling_key(p) for p in doc.expected_paths}
@@ -987,6 +997,36 @@ def publish_period_for(cm: CompiledMapping, bundle_key: str, bundle_name: str) -
     if m.groups():
         return m.group(1), False
     return m.group(0), False
+
+
+def lineage_values_for(cm: CompiledMapping, bundle_key: str, bundle_name: str) -> Tuple[Tuple[Any, ...], List[str]]:
+    """``(values, unmatched)`` for ``lineage.columns``, in declaration order.
+
+    A value is the named group ``value``, else group 1, else the whole match,
+    coerced to the column's type. No match, or a value that will not coerce,
+    is null and the column is named in ``unmatched``.
+    """
+    values: List[Any] = []
+    unmatched: List[str] = []
+    for name, src, rx, typ in cm.lineage:
+        m = rx.search(bundle_name if src == "bundle_name" else bundle_key)
+        if not m:
+            values.append(None)
+            unmatched.append(name)
+            continue
+        if "value" in rx.groupindex:
+            raw = m.group("value")
+        elif m.groups():
+            raw = m.group(1)
+        else:
+            raw = m.group(0)
+        v, failed = coercer_for(typ)(raw)
+        if failed or v is None:
+            values.append(None)
+            unmatched.append(name)
+        else:
+            values.append(v)
+    return tuple(values), unmatched
 
 
 def _template_text(v: Any) -> str:
@@ -1216,6 +1256,14 @@ def run_bundle(
     if unmatched:
         log.warning("bundle %s: publish_period regex matched nothing; publish_period is null", key)
 
+    lineage_vals, lineage_unmatched = lineage_values_for(cm, key, bundle.ref.name)
+    stats.lineage_columns_unmatched = lineage_unmatched
+    if lineage_unmatched:
+        log.warning(
+            "bundle %s: lineage column regex matched nothing (or its value did not coerce); null for: %s",
+            key, ", ".join(lineage_unmatched),
+        )
+
     is_document = glob_matcher(cm.doc.document.match)
     docs = sorted(
         (m for m in bundle.members if is_document(m.path)),
@@ -1248,7 +1296,7 @@ def run_bundle(
                         f"{len(unknown)} structural path(s) not in expected_paths"
                         + ("; expected_paths appear to use a different key spelling" if misspelt else "")
                     )
-            system = (key, member.path, period, ingested_at)
+            system = (key, member.path, period, ingested_at) + lineage_vals
             produced = _eval_document(cm, root, member, index, counters, system, doc_id)
         except Exception as e:  # one bad document never stops the bundle
             stats.documents_rejected += 1
@@ -1256,7 +1304,8 @@ def run_bundle(
             log.debug("bundle %s: rejection detail for %s", key, member.path, exc_info=not redact)
             buffers.extend(
                 REJECTS_TABLE,
-                [[doc_id], [key], [member.path], [period], [_error_text(e, redact)], [ingested_at]],
+                [[doc_id], [key], [member.path], [period], [_error_text(e, redact)], [ingested_at]]
+                    + [[v] for v in lineage_vals],
                 0,
             )
             stats.rows[REJECTS_TABLE] += 1
@@ -1295,14 +1344,15 @@ def run_bundle(
             counters = _DocCounters()
             try:
                 row = _eval_member_table(
-                    t, member, index, counters, (key, member.path, period, ingested_at), doc_id, rn + 1
+                    t, member, index, counters, (key, member.path, period, ingested_at) + lineage_vals, doc_id, rn + 1
                 )
             except Exception as e:  # one bad member never stops the bundle
                 log.warning("bundle %s: member table %s rejected %s (%s)", key, t.name, member.path, type(e).__name__)
                 log.debug("bundle %s: rejection detail for %s", key, member.path, exc_info=not redact)
                 buffers.extend(
                     REJECTS_TABLE,
-                    [[doc_id], [key], [member.path], [period], [_error_text(e, redact)], [ingested_at]],
+                    [[doc_id], [key], [member.path], [period], [_error_text(e, redact)], [ingested_at]]
+                    + [[v] for v in lineage_vals],
                     0,
                 )
                 stats.rows[REJECTS_TABLE] += 1
@@ -1357,6 +1407,7 @@ __all__ = [
     "doc_id_for",
     "empty_tables",
     "publish_period_for",
+    "lineage_values_for",
     "rejects_schema",
     "run_bundle",
 ]
