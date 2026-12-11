@@ -10,7 +10,26 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.25.1 — 2026-12-11
+
+Cut at `b87af2f`, the merge of #221. It carries everything merged since `v0.25.0`: #217 and #221.
+
+### Summary
+
+- **Signatures:** none changed.
+- **Exports:** none added or removed.
+- **Defaults:** none changed.
+- **Behaviour without a changed default:** `DocumentTablesComponent.asset_key_prefix` now accepts `-` and `.` in the
+  parts ahead of the database and schema, which used to be a load error. A prefix that loaded on 0.25.0 loads the
+  same.
+- **Dependencies:** the `dev` extra marks pgserver `python_version < '3.13'`. The runtime dependencies are
+  unchanged.
+
+**Not verified by anyone.**
+
+- A Lance pipeline under a prefix with - or . in its earlier parts was run on Dagster 1.13.1 only; on Dagster below 1.12.3 that test is skipped.
+- Nothing in this release ran on Snowflake or ClickHouse. The prefix change was run on DuckDB and local Lance only.
+- Python 3.13 was run in CI only, not on a deployment.
 
 ### Changed
 
