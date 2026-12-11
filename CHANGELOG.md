@@ -10,6 +10,22 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Changed
+
+- **Python 3.13 is now tested.** The classifiers have claimed 3.13, but CI's blocking matrix stopped at 3.12, because
+  connectorx and restate-sdk had no 3.13 wheels. The locked versions (connectorx 0.4.6, restate-sdk 0.14.2) now ship
+  them, and the matrix is 3.10 to 3.13. `test_python_floor_in_ci.py` now also fails if a classifier claims a Python
+  version that no blocking job runs. The `dev` extra installs pgserver only below 3.13, because pgserver ships no
+  3.13 wheel; on 3.13 the two Postgres write-then-read tests skip and say why. Dependencies: `dev` marks pgserver
+  `python_version < '3.13'`. No signature, export or default changed.
+- **On Python 3.13, a private CA must carry the usual key extensions.** Python 3.13's default TLS context sets
+  `VERIFY_X509_STRICT`. It rejects a CA without KeyUsage or a Subject Key Identifier, and a server certificate
+  without an Authority Key Identifier. This affects every Python client, not only dag-tools: a bundle given through
+  the chart's CA settings or `REQUESTS_CA_BUNDLE` that works on 3.12 can fail on 3.13 with `CERTIFICATE_VERIFY_FAILED`.
+  The test CA in `test_chart_ca_certs.py` now carries these extensions. No signature, export or default changed.
+
 ## 0.25.0 — 2026-12-10
 
 Cut at `a6b47de`, the merge of #219. It carries everything merged since `v0.24.0`: #215, #216 and #219. #216 is a

@@ -33,7 +33,7 @@
   `uv venv --python 3.11 <dir>`, then `uv pip install --python <dir>/Scripts/python.exe` followed by that step's
   arguments, then run the suite through the lock with that interpreter and `--ignore=dag_tools_tests/test_s3_sensor.py`.
   Measured on 2026-12-02 at 6199ef7: Windows had 4387 passed and 29 skipped; CI had 4385 passed and 31 skipped.
-- **The oldest blocking matrix entry in `test.yml` tests every floor we declare (Python and pylance).** `dag_tools_tests/test_python_floor_in_ci.py` holds `pyproject.toml` and CI in lockstep; change one and that test names the other.
+- **The oldest blocking matrix entry in `test.yml` tests every floor we declare (Python and pylance).** `dag_tools_tests/test_python_floor_in_ci.py` holds `pyproject.toml` and CI in lockstep; change one and that test names the other. Every Python a classifier claims has a blocking matrix entry, and the same test fails on a claim with no job.
 - **Parse an ISO timestamp with `dag_tools.utils.isotime.parse_iso_datetime`, not `datetime.fromisoformat`.** 3.10's `fromisoformat` refuses a trailing `Z` that 3.11 accepts; `test_iso_datetime_floor.py` pins each call site.
 
 ### 7. Maintaining the Documentation Trifecta

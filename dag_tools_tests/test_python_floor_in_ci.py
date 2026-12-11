@@ -91,6 +91,33 @@ def test_every_blocking_python_has_a_classifier():
         assert f"Programming Language :: Python :: {python}" in classifiers
 
 
+def _claimed_pythons(classifiers: list[str]) -> set[str]:
+    prefix = "Programming Language :: Python :: "
+    return {
+        c[len(prefix):]
+        for c in classifiers
+        if c.startswith(prefix) and re.fullmatch(r"\d+\.\d+", c[len(prefix):])
+    }
+
+
+def test_every_claimed_python_is_in_the_blocking_matrix():
+    """A classifier is a claim; CI must run it. 3.13 was claimed for months with no job."""
+    claimed = _claimed_pythons(_pyproject()["project"]["classifiers"])
+    tested = {str(p) for p in _blocking_matrix(_workflow())["python"]}
+    assert claimed, "no Python version classifiers found"
+    assert claimed <= tested, f"claimed but not tested: {sorted(claimed - tested)}"
+
+
+def test_control_a_claim_without_a_job_is_seen():
+    claimed = _claimed_pythons([
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+    ])
+    assert claimed == {"3.12", "3.13"}
+    assert not claimed <= {"3.12"}
+
+
 def test_control_mismatched_example_reads_as_unequal():
     matrix = {
         "python": ["3.11", "3.10"],
@@ -106,3 +133,38 @@ def test_documents_takes_pylance_only_through_the_lance_extra():
     extras = _pyproject()["project"]["optional-dependencies"]
     assert "edgy-dag-tools[lance]" in extras["documents"]
     assert not [r for r in extras["documents"] if r.startswith("pylance")]
+
+
+def _dependency_skip_guard() -> str:
+    """The pattern CI's "Fail on dependency-driven skips" step greps pytest's output for."""
+    text = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    match = re.search(r'grep -E "(SKIPPED[^"]*)" pytest-output\.txt', text)
+    assert match, "the dependency-skip guard's grep was not found in test.yml"
+    return match.group(1)
+
+
+def test_the_pgserver_skip_on_313_passes_the_dependency_skip_guard(monkeypatch) -> None:
+    """3.13 has no pgserver wheel; its skip must not read as an under-installed CI."""
+    import pytest
+
+    from dag_tools_tests import pg_fixture
+
+    monkeypatch.setattr(pg_fixture, "PGSERVER_NO_WHEEL_FROM", (3, 0))
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        pg_fixture.skip_where_pgserver_has_no_wheel()
+    line = f"SKIPPED [1] dag_tools_tests/test_dlt_upstream.py:1: {skipped.value.msg}"
+    assert not re.search(_dependency_skip_guard(), line), line
+
+
+def test_control_a_missing_module_skip_still_trips_the_guard() -> None:
+    line = "SKIPPED [1] dag_tools_tests/test_dlt_upstream.py:1: could not import 'pgserver': No module named 'pgserver'"
+    assert re.search(_dependency_skip_guard(), line)
+
+
+def test_pgserver_is_marked_off_where_it_has_no_wheel() -> None:
+    from dag_tools_tests import pg_fixture
+
+    dev = _pyproject()["project"]["optional-dependencies"]["dev"]
+    pg = [r for r in dev if r.split(";")[0].strip() == "pgserver"]
+    major, minor = pg_fixture.PGSERVER_NO_WHEEL_FROM
+    assert pg == [f"pgserver; python_version < '{major}.{minor}'"], pg

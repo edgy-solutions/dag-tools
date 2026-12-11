@@ -320,6 +320,9 @@ def test_yaml_without_either_key_builds_the_same_assets(tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def postgres() -> Any:
+    from dag_tools_tests.pg_fixture import skip_where_pgserver_has_no_wheel
+
+    skip_where_pgserver_has_no_wheel()
     pytest.importorskip("pgserver")
     pytest.importorskip("psycopg2")
     from dag_tools_tests.pg_fixture import running_postgres

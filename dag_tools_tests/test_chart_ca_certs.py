@@ -81,6 +81,26 @@ def _self_signed(tmp_path):
         .add_extension(
             x509.BasicConstraints(ca=True, path_length=None), critical=True
         )
+        # Python 3.13 verifies with VERIFY_X509_STRICT, which rejects a CA
+        # without KeyUsage and a Subject Key Identifier.
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
 
@@ -97,6 +117,11 @@ def _self_signed(tmp_path):
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(
             x509.SubjectAlternativeName([x509.DNSName("localhost")]),
+            critical=False,
+        )
+        # ...and a leaf without an Authority Key Identifier.
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
             critical=False,
         )
         .sign(ca_key, hashes.SHA256())
