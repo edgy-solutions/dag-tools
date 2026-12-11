@@ -19,6 +19,13 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#: An asset_key_prefix part before the last two. Dagster accepts any string in an AssetKey, but a
+#: multi_asset derives each output's name from its key with AssetKey.to_python_identifier(), which
+#: joins the parts with "__" and replaces only "-" and "." with "_", then refuses a name outside
+#: ^[A-Za-z0-9_]+$ (VALID_NAME_REGEX, dagster/_core/definitions/utils.py). So this is the most a
+#: part can hold and still load; an empty part is refused as well, for the empty segment it leaves in
+#: the key's user string ("a//b").
+_KEY_PART_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 class SourceBlock(BaseModel):
@@ -166,6 +173,30 @@ class MaintenanceBlock(BaseModel):
         return v
 
 
+def _prefix_part_problem(parts: List[str], i: int) -> Optional[str]:
+    """What is wrong with ``parts[i]``, naming the part and the rule it falls under; None if nothing.
+
+    The last two parts are the origin database and schema (one part: the schema). They become
+    destination table names, so they stay identifiers. Earlier parts take what Dagster takes.
+    """
+    part = parts[i]
+    if i >= len(parts) - 2:
+        role = "schema" if i == len(parts) - 1 else "database"
+        if not _NAME_RE.match(part):
+            return (
+                f"part {i} ({part!r}) is the origin {role}, which names destination tables, so it must be "
+                f"an identifier ({_NAME_RE.pattern}: letters, digits, underscores, not starting with a digit)"
+            )
+        return None
+    if not _KEY_PART_RE.match(part):
+        return (
+            f"part {i} ({part!r}) comes before the database and schema, so it may hold letters, digits, "
+            f"'_', '-' and '.' and must not be empty ({_KEY_PART_RE.pattern}; Dagster turns '-' and '.' into "
+            "'_' in the op name it derives from an asset key and refuses any other character)"
+        )
+    return None
+
+
 class DocumentTablesSpec(BaseModel):
     """Everything the component's attributes say, validated."""
 
@@ -199,10 +230,11 @@ class DocumentTablesSpec(BaseModel):
             return v
         if not v:
             raise ValueError("asset_key_prefix, when given, must name at least one part")
-        bad = [p for p in v if not _NAME_RE.match(str(p))]
-        if bad:
-            raise ValueError(f"asset_key_prefix parts must be identifiers: {bad}")
-        return [str(p) for p in v]
+        parts = [str(p) for p in v]
+        problems = [problem for i, part in enumerate(parts) if (problem := _prefix_part_problem(parts, i))]
+        if problems:
+            raise ValueError("asset_key_prefix: " + "; ".join(problems))
+        return parts
 
     @model_validator(mode="after")
     def _mapping_shape(self) -> "DocumentTablesSpec":

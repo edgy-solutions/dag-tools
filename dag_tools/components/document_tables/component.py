@@ -593,7 +593,8 @@ class DocumentTablesComponent(Component, Resolvable, Model):
     asset_key_prefix: Optional[List[str]] = None
     """The assets' key prefix (default `[<name>]`). Its last two parts are the database and the
     schema of everything this component writes: a lance pipeline reading these tables names its
-    destination tables from them, as it does for a SQL source's key."""
+    destination tables from them, as it does for a SQL source's key, so they must be identifiers.
+    Earlier parts may also hold `-` and `.` (Dagster's limit for an asset key part)."""
 
     checks: Dict[str, Any] = {}
     discovery: Dict[str, Any] = {}

@@ -403,3 +403,18 @@ def test_the_command_refuses_a_moved_cursor_until_refresh(depot: Depot) -> None:
     after = dlt_run()
     assert after.exit_code == 0, after.output
     assert depot.query("select count(*) from raw.scans") == [(5,)]
+
+
+@needs_build_defs
+def test_a_dashed_early_prefix_part_reaches_the_lance_pipeline_unchanged(depot: Depot) -> None:
+    """Only the last two parts name anything downstream: a dashed part ahead of them changes the
+    dependency's key and nothing the lance pipeline derives."""
+    depot.write_doc()
+    depot.write_lance(dict(UP), {"p": {"sources": ["loads"]}})
+    (plain,) = depot.lance_assets(depot.load())
+
+    dashed = ["dlt", "object-store", *PREFIX]
+    depot.write_doc(asset_key_prefix=dashed)
+    (asset,) = depot.lance_assets(depot.load())
+    assert {d for k in asset.keys for d in asset.asset_deps[k]} == {dg.AssetKey([*dashed, "loads"])}
+    assert set(asset.keys) == set(plain.keys)
