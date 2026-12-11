@@ -20,6 +20,11 @@ it back are named.
   version that no blocking job runs. The `dev` extra installs pgserver only below 3.13, because pgserver ships no
   3.13 wheel; on 3.13 the two Postgres write-then-read tests skip and say why. Dependencies: `dev` marks pgserver
   `python_version < '3.13'`. No signature, export or default changed.
+- **On Python 3.13, a private CA must carry the usual key extensions.** Python 3.13's default TLS context sets
+  `VERIFY_X509_STRICT`. It rejects a CA without KeyUsage or a Subject Key Identifier, and a server certificate
+  without an Authority Key Identifier. This affects every Python client, not only dag-tools: a bundle given through
+  the chart's CA settings or `REQUESTS_CA_BUNDLE` that works on 3.12 can fail on 3.13 with `CERTIFICATE_VERIFY_FAILED`.
+  The test CA in `test_chart_ca_certs.py` now carries these extensions. No signature, export or default changed.
 
 ## 0.25.0 — 2026-12-10
 
