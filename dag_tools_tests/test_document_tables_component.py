@@ -812,3 +812,63 @@ def test_allow_empty_names_the_shared_dataset_not_a_table_feeding_it(example):
     assert "events" not in _non_empty_tables(_load(example))
     _rewrite(example, lambda a: a["checks"].update(allow_empty=["flag_events"]))
     _refused(example, "flag_events", "allow_empty", "a shared `into` is named once")
+
+
+# --- asset_key_prefix parts --------------------------------------------------
+
+#: A prefix with parts that are not identifiers ahead of the database and schema.
+DASHED = ["dlt", "object-store", "v1.2", *PREFIX]
+
+
+def test_a_dashed_early_prefix_part_loads_with_the_expected_keys(example):
+    _rewrite(example, lambda a: a.update(asset_key_prefix=list(DASHED)))
+    defs = _load(example)
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    assert keys == {dg.AssetKey([*DASHED, t]) for t in KEYS}
+    spec = _tables_asset(defs).specs_by_key[dg.AssetKey([*DASHED, syn.TABLES[0]])]
+    assert spec.metadata["origin/database"] == "depot" and spec.metadata["origin/schema"] == "documents"
+    assert {j.name for j in defs.jobs} >= {f"{NAME}_ingest", f"{NAME}_maintenance"}
+
+
+@pytest.mark.parametrize("position, role", [(-2, "database"), (-1, "schema")])
+def test_a_dashed_part_in_the_last_two_positions_is_refused(example, position, role):
+    prefix = list(DASHED)
+    prefix[position] = "my-" + prefix[position]
+    _rewrite(example, lambda a: a.update(asset_key_prefix=prefix))
+    with pytest.raises(Exception) as ei:
+        build_component_defs(example)
+    text = _chain_text(ei.value)
+    index = len(prefix) + position
+    assert f"part {index} ('{prefix[position]}') is the origin {role}" in text
+    assert "must be an identifier" in text
+    assert "part 1" not in text and "part 2" not in text, "the dashed early parts are not refused"
+
+
+def test_an_early_part_dagster_would_refuse_is_refused_naming_its_rule(example):
+    _rewrite(example, lambda a: a.update(asset_key_prefix=["dlt", "object store", *PREFIX]))
+    with pytest.raises(Exception) as ei:
+        build_component_defs(example)
+    text = _chain_text(ei.value)
+    assert "part 1 ('object store') comes before the database and schema" in text
+    assert "'-' and '.'" in text
+
+
+def test_a_one_part_prefix_is_the_schema_and_stays_an_identifier() -> None:
+    from dag_tools.components.document_tables.schema import DocumentTablesSpec
+
+    base = {"name": "n", "source": {"uri": "/x"}, "mapping": "m.yaml", "destination": {"uri": "/y"}}
+    assert DocumentTablesSpec.from_attributes(**base, asset_key_prefix=["documents"]).prefix == ["documents"]
+    with pytest.raises(ValueError, match=r"part 0 \('my-docs'\) is the origin schema"):
+        DocumentTablesSpec.from_attributes(**base, asset_key_prefix=["my-docs"])
+    with pytest.raises(ValueError, match="at least one part"):
+        DocumentTablesSpec.from_attributes(**base, asset_key_prefix=[])
+
+
+@pytest.mark.parametrize("prefix", [["depot", "documents"], ["a", "b", "c", "d"], ["_x", "Y1"]])
+def test_identifier_prefixes_behave_as_before(prefix) -> None:
+    from dag_tools.components.document_tables.schema import DocumentTablesSpec
+
+    base = {"name": "n", "source": {"uri": "/x"}, "mapping": "m.yaml", "destination": {"uri": "/y"}}
+    spec = DocumentTablesSpec.from_attributes(**base, asset_key_prefix=prefix)
+    assert spec.prefix == prefix
+    assert spec.origin == {"database": prefix[-2].lower(), "schema": prefix[-1].lower()}

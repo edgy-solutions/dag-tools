@@ -14,6 +14,14 @@ it back are named.
 
 ### Changed
 
+- **`DocumentTablesComponent.asset_key_prefix` accepts parts that are not identifiers ahead of the database and
+  schema**, such as `[dlt, object-store, staging, <database>, <schema>]`. Before, every part had to match
+  `^[A-Za-z_][A-Za-z0-9_]*$`. The last two parts (one part: the schema) still must, because they name destination
+  tables. An earlier part may hold letters, digits, `_`, `-` and `.`, and may not be empty: that is the most
+  Dagster loads, since a `multi_asset` turns each key into an op output name, replacing only `-` and `.` with `_`,
+  and refuses anything outside `^[A-Za-z0-9_]+$`. The error now names each failing part by position and value, and
+  the rule it broke. Nothing else derives a name from the prefix: jobs, the sensor, the partition set and the
+  maintenance op are named from `name`, the pool from the destination. No signature, export or default changed.
 - **Python 3.13 is now tested.** The classifiers have claimed 3.13, but CI's blocking matrix stopped at 3.12, because
   connectorx and restate-sdk had no 3.13 wheels. The locked versions (connectorx 0.4.6, restate-sdk 0.14.2) now ship
   them, and the matrix is 3.10 to 3.13. `test_python_floor_in_ci.py` now also fails if a classifier claims a Python

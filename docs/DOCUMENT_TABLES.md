@@ -112,6 +112,13 @@ source's key (`.../<database>/<schema>/<table>`). The origin is declared here on
   exactly as it names a SQL source's (on Snowflake, `<database>__<schema>__<table>`; see the
   README's "Reading Lance datasets").
 
+**What a part may hold.** The last two parts become destination table names, so they must be
+identifiers (`^[A-Za-z_][A-Za-z0-9_]*$`). Parts before them may also hold `-` and `.`, as in
+`[dlt, object-store, staging, <database>, <schema>]`, and may not be empty. That is Dagster's own
+limit: it turns each asset key into an op output name, replacing only `-` and `.` with `_`, and
+refuses any other character. A refused part is named by its position and value, with the rule
+it broke.
+
 With a one-part prefix (the default, `[<name>]`) the keys name no database. A lance pipeline
 reading them fails the load and names both fixes: lengthen the prefix to
 `[<database>, <schema>]`, or set `source_config.database`. The depot example uses
