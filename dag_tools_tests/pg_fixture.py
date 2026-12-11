@@ -11,9 +11,30 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterator
+
+import pytest
+
+#: The first Python pgserver has no wheel for (0.1.4 ships cp39 to cp312). The ``dev`` extra
+#: marks pgserver below it, so it is absent there by design, not by an under-installed CI.
+PGSERVER_NO_WHEEL_FROM = (3, 13)
+
+
+def skip_where_pgserver_has_no_wheel() -> None:
+    """Skip, with a reason CI's dependency-skip guard accepts, on a Python pgserver does not ship for.
+
+    The guard fails a job on a skip that says a module is missing. This one is a known
+    gap in pgserver's wheels, so it says that instead; elsewhere ``importorskip`` still
+    applies and a missing pgserver still fails the guard.
+    """
+    if sys.version_info[:2] >= PGSERVER_NO_WHEEL_FROM:
+        pytest.skip(
+            "pgserver ships no wheel for Python 3.13 or later (0.1.4 stops at cp312); "
+            "this Postgres round trip runs on 3.10 to 3.12"
+        )
 
 
 def _free_port() -> int:

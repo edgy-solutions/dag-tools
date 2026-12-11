@@ -491,6 +491,9 @@ def test_yaml_without_upstream_hands_the_factory_what_it_did(
 
 @pytest.fixture(scope="module")
 def postgres() -> Any:
+    from dag_tools_tests.pg_fixture import skip_where_pgserver_has_no_wheel
+
+    skip_where_pgserver_has_no_wheel()
     pytest.importorskip("pgserver")
     pytest.importorskip("psycopg2")
     from dag_tools_tests.pg_fixture import running_postgres
