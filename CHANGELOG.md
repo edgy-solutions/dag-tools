@@ -10,6 +10,18 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Changed
+
+- **The full suite now runs on Windows in CI.** `test.yml` gains a blocking job, `windows py3.12`: one Python
+  version, the whole suite, and the same guard against skips caused by a missing dependency as the Linux matrix.
+  It replaces the Windows run that used to be done by hand on a developer machine before a merge.
+  The job checks files out with LF line endings (`core.autocrlf input`), as that machine did; with the runner's
+  default, the eight byte-for-byte comparisons in `test_systemlink_curated_sql.py` fail.
+  `test_windows_ci_job.py` fails if the job is removed, made non-blocking, narrowed to part of the suite, or given
+  a different skip guard. No signature, export or default changed. No dependency changed.
+
 ## 0.25.1 — 2026-12-11
 
 Cut at `b87af2f`, the merge of #221. It carries everything merged since `v0.25.0`: #217 and #221.
