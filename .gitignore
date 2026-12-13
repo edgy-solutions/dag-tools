@@ -92,3 +92,8 @@ schemas/export/
 
 # document_tables example: Lance tables written by a local run
 examples/document_tables/output/
+
+# Logs from local runs (`dagster dev > dagster_dev.log` and the like). They
+# describe the machine that made them and are never committed;
+# test_no_tracked_logs.py fails if one is.
+*.log
