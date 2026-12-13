@@ -146,15 +146,11 @@ jobs:
         shell: bash
 
     steps:
-      # The runner's git defaults to core.autocrlf=true and would check every
-      # text file out with CRLF. The repository holds LF, and
-      # test_systemlink_curated_sql.py compares committed SQL with generated
-      # SQL byte for byte: the first run of this job failed on exactly those
-      # eight comparisons and nothing else. `input` is what the Windows
-      # machine that used to run this half of the gate had set.
-      - name: Keep LF line endings on checkout
-        run: git config --global core.autocrlf input
-
+      # No line-ending setting here, on purpose. The runner's git has
+      # core.autocrlf=true, the default of Git for Windows, and this job is
+      # the proof that a clone made that way passes: .gitattributes gives
+      # text files LF on every system. Do not set core.autocrlf to make this
+      # job green.
       - name: Checkout
         uses: actions/checkout@v5
 

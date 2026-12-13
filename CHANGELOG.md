@@ -17,10 +17,16 @@ it back are named.
 - **The full suite now runs on Windows in CI.** `test.yml` gains a blocking job, `windows py3.12`: one Python
   version, the whole suite, and the same guard against skips caused by a missing dependency as the Linux matrix.
   It replaces the Windows run that used to be done by hand on a developer machine before a merge.
-  The job checks files out with LF line endings (`core.autocrlf input`), as that machine did; with the runner's
-  default, the eight byte-for-byte comparisons in `test_systemlink_curated_sql.py` fail.
   `test_windows_ci_job.py` fails if the job is removed, made non-blocking, narrowed to part of the suite, or given
   a different skip guard. No signature, export or default changed. No dependency changed.
+- **Windows checkouts now get LF for text files.** A new `.gitattributes` at the repository root sets
+  `* text=auto eol=lf`, with explicit binary rules for `*.png` and one UTF-16 log. Before, a Windows clone made with
+  git's default `core.autocrlf=true` got CRLF files, and the eight byte-for-byte comparisons in
+  `test_systemlink_curated_sql.py` failed. An existing Windows clone keeps its CRLF files until they are checked
+  out again: with a clean tree, run `git rm --cached -r -q .` and then `git reset --hard`. Nothing changes on
+  Linux or macOS, and no committed file's content changed. The Windows CI job no longer sets `core.autocrlf`, so it
+  tests a default clone. `test_line_endings.py` fails if a tracked binary file has no rule, or a text file is
+  committed with CRLF. No signature, export or default changed.
 
 ## 0.25.1 — 2026-12-11
 

@@ -92,13 +92,11 @@ def test_the_skip_guard_runs_even_when_tests_fail() -> None:
     assert _step(_job(), "Fail on dependency-driven skips")["if"] == "always()"
 
 
-def test_line_endings_are_set_before_the_checkout() -> None:
-    """With the runner's default, byte-for-byte comparisons of committed files fail."""
-    steps = _job()["steps"]
-    names = [s.get("name") for s in steps]
-    setting = names.index("Keep LF line endings on checkout")
-    assert "core.autocrlf input" in steps[setting]["run"]
-    assert setting < names.index("Checkout")
+def test_the_job_does_not_set_line_endings_itself() -> None:
+    """The job proves a default Windows clone passes; .gitattributes does the work."""
+    for step in _job()["steps"]:
+        assert "autocrlf" not in str(step.get("run", "")), step.get("name")
+        assert "autocrlf" not in str(step.get("with", "")), step.get("name")
 
 
 def test_helm_is_installed_so_chart_tests_do_not_skip() -> None:
