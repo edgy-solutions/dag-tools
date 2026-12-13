@@ -1,0 +1,19 @@
+# Text files are stored with LF and checked out with LF on every system,
+# whatever the cloning machine's core.autocrlf says. Several tests compare
+# committed files with generated output byte for byte
+# (test_systemlink_curated_sql.py is one), so a Windows clone made with git's
+# default setting used to fail them.
+#
+# `text=auto` leaves alone anything git detects as binary. The rules below it
+# name every binary type in the repository anyway, so that none of them
+# depends on detection. test_line_endings.py fails when a tracked binary file
+# is not covered by a rule here.
+#
+# examples/document_tables/.gitattributes marks that example's bundles -text.
+# It is closer to those files than this one, so it wins for them.
+* text=auto eol=lf
+
+*.png binary
+
+# A UTF-16 log. git reads it as binary; converting it would corrupt it.
+examples/sql_to_sap/dagster_dev.log binary

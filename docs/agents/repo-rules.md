@@ -35,6 +35,7 @@
   Measured on 2026-12-02 at 6199ef7: Windows had 4387 passed and 29 skipped; CI had 4385 passed and 31 skipped.
 - **The oldest blocking matrix entry in `test.yml` tests every floor we declare (Python and pylance).** `dag_tools_tests/test_python_floor_in_ci.py` holds `pyproject.toml` and CI in lockstep; change one and that test names the other. Every Python a classifier claims has a blocking matrix entry, and the same test fails on a claim with no job.
 - **The Windows half of the merge gate is the `test-windows` job in `test.yml`:** Python 3.12, the full suite, the same dependency-skip guard as the Linux matrix. `dag_tools_tests/test_windows_ci_job.py` pins it. It is a single job without a python matrix, because `test_python_floor_in_ci.py` expects exactly one blocking job that varies Python.
+- **Line endings are set by the root `.gitattributes` (`* text=auto eol=lf`), not by anyone's git settings.** A new binary file type needs a `binary` rule there; `dag_tools_tests/test_line_endings.py` names the file that lacks one. The Windows CI job sets no `core.autocrlf`, so it proves a default Windows clone passes. Do not add the setting back to turn that job green.
 - **Parse an ISO timestamp with `dag_tools.utils.isotime.parse_iso_datetime`, not `datetime.fromisoformat`.** 3.10's `fromisoformat` refuses a trailing `Z` that 3.11 accepts; `test_iso_datetime_floor.py` pins each call site.
 
 ### 7. Maintaining the Documentation Trifecta
