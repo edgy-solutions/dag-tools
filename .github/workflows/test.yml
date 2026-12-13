@@ -123,6 +123,80 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # The Windows half of the merge gate.
+  #
+  # The gate is the whole suite green on Linux and on Windows. The Windows
+  # half used to be a run on a developer machine, which stopped when that
+  # machine did (2026-12-12), and nothing in CI replaced it. This job is the
+  # replacement: one Python, the full suite, and the same dependency-skip
+  # guard as the matrix job above (test_windows_ci_job.py holds the two
+  # guards identical).
+  #
+  # One Python, not the matrix: the Linux matrix is what varies Python. This
+  # job varies the operating system only.
+  #
+  # Blocking. No `continue-on-error`: a gate nobody has to obey is not one.
+  test-windows:
+    name: windows py3.12
+    runs-on: windows-latest
+    defaults:
+      run:
+        # Git Bash, so the pipe, tee and grep below are the same commands
+        # the Linux job runs.
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      # No unixodbc step: pyodbc ships a Windows wheel and links against the
+      # ODBC manager Windows already has.
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.16.2
+
+      - name: Create venv
+        run: uv venv --python 3.12
+
+      - name: Install package with all extras
+        run: uv pip install -e ".[all]"
+
+      - name: Show resolved versions
+        run: |
+          uv pip list | grep -Ei "^(dagster|deltalake|duckdb|polars|pyarrow|pandas|acryl|moto|typer|connectorx|pgserver)" || true
+
+      # The venv's own interpreter, for the reason given in the job above.
+      # On Windows it lives in Scripts, not bin.
+      - name: Run tests
+        run: |
+          set -o pipefail
+          .venv/Scripts/python.exe -m pytest dag_tools_tests -q --no-header -rs \
+            --junitxml=junit-windows-3.12.xml 2>&1 | tee pytest-output.txt
+
+      - name: Fail on dependency-driven skips
+        if: always()
+        run: |
+          if grep -E "SKIPPED.*(could not import|not installed|No module named|helm is not installed)" pytest-output.txt; then
+            echo "::error::Tests skipped because a dependency is missing. CI is under-installed —"
+            echo "::error::add the package (or the binary) so these tests actually run"
+            echo "::error::instead of silently passing."
+            exit 1
+          fi
+          echo "No dependency-driven skips."
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: junit-windows-py3.12
+          path: junit-windows-3.12.xml
+          if-no-files-found: warn
+          retention-days: 14
+
   dagster-floor:
     name: dagster 1.10.19 (compat floor)
     runs-on: ubuntu-latest
