@@ -20,13 +20,17 @@ it back are named.
   `test_windows_ci_job.py` fails if the job is removed, made non-blocking, narrowed to part of the suite, or given
   a different skip guard. No signature, export or default changed. No dependency changed.
 - **Windows checkouts now get LF for text files.** A new `.gitattributes` at the repository root sets
-  `* text=auto eol=lf`, with explicit binary rules for `*.png` and one UTF-16 log. Before, a Windows clone made with
+  `* text=auto eol=lf`, with an explicit binary rule for `*.png`. Before, a Windows clone made with
   git's default `core.autocrlf=true` got CRLF files, and the eight byte-for-byte comparisons in
   `test_systemlink_curated_sql.py` failed. An existing Windows clone keeps its CRLF files until they are checked
   out again: with a clean tree, run `git rm --cached -r -q .` and then `git reset --hard`. Nothing changes on
   Linux or macOS, and no committed file's content changed. The Windows CI job no longer sets `core.autocrlf`, so it
   tests a default clone. `test_line_endings.py` fails if a tracked binary file has no rule, or a text file is
   committed with CRLF. No signature, export or default changed.
+- **A log from a local run is no longer in the repository, and `*.log` is ignored.** `examples/sql_to_sap/` held a
+  log file from a local `dagster dev` run. It is removed from the tree, `.gitignore` gains `*.log`, and
+  `test_no_tracked_logs.py` fails if a `.log` file is committed again. The example itself is unchanged. The file
+  was never part of the wheel or sdist. No signature, export or default changed.
 
 ## 0.25.1 — 2026-12-11
 
