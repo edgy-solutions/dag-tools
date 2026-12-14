@@ -226,3 +226,72 @@ def test_a_model_is_never_named_by_a_registered_table():
     AssetNormalizationRegistry.register_table("lake", "landing", "orders", ["k"])
     model = {"resource_type": "model", "name": "orders", "database": "lake", "schema": "landing"}
     assert list(AssetNormalizationRegistry.apply(model).path) == ["dbt", "lake", "landing", "orders"]
+
+
+def _materialize_like_dagster_dbt(defs: dg.Definitions, warehouse: dg.IOManager) -> dg.ExecuteInProcessResult:
+    """Run the project's specs the way a dbt build reports them, without running dbt.
+
+    dagster-dbt yields `Output(value=None)` for each model it built: dbt wrote the table, so
+    there is no value. The specs, and so the output types, are the component's own.
+    """
+    specs = list(only_asset(defs).specs)
+    keys = {s.key for s in specs}
+    ordered: list = []
+    while len(ordered) < len(specs):  # upstream first, as dbt builds them
+        done = {s.key for s in ordered}
+        ordered += [s for s in specs if s not in ordered and {d.asset_key for d in s.deps} & keys <= done]
+
+    @dg.multi_asset(specs=specs, name="dbt_like")
+    def dbt_like():
+        for spec in ordered:
+            yield dg.Output(None, output_name=spec.key.to_python_identifier())
+
+    return dg.materialize([dbt_like], resources={"warehouse": warehouse}, raise_on_error=False)
+
+
+def test_a_dbt_build_does_not_hand_its_models_to_the_projects_io_manager(project_dir):
+    """The IO manager is for READING a model: dbt writes the table itself.
+
+    A SQL IO manager (Dagster's `DbIOManager`, and the DataHub plugin's subclass of it)
+    refuses a `None` output, and a dbt model's output is always `None`. A spec with an IO
+    manager and no type gets the type `Any`, so the IO manager was called and every dbt
+    run failed with "Unexpected 'None' output value".
+    """
+    written = []
+
+    class SqlLike(dg.IOManager):
+        def handle_output(self, context, obj):
+            if obj is None:
+                raise dg.DagsterInvariantViolationError("Unexpected 'None' output value.")
+            written.append(context.asset_key)
+
+        def load_input(self, context):
+            raise AssertionError("nothing reads here")
+
+    result = _materialize_like_dagster_dbt(
+        build_dbt_defs(attributes(project_dir, io_manager_key="warehouse")), SqlLike()
+    )
+    assert result.success, [e.message for e in result.all_events if e.is_failure]
+    assert written == []
+    assert {e.asset_key.to_user_string() for e in result.get_asset_materialization_events()} == {
+        "dbt/lake/marts/stg", "dbt/lake/marts/mart",
+    }
+
+
+def test_the_dbt_asset_declares_its_models_as_nothing_and_keeps_the_io_manager(project_dir):
+    """The same property on the asset dagster-dbt builds, not on a copy of its specs."""
+    outs = only_asset(build_dbt_defs(attributes(project_dir, io_manager_key="warehouse"))).node_def.output_defs
+    assert {(o.dagster_type.is_nothing, o.io_manager_key) for o in outs} == {(True, "warehouse")}
+
+
+def test_control_without_an_io_manager_the_build_never_reached_one(project_dir):
+    """Control: with no `io_manager_key` the outputs were always `Nothing`."""
+    class Never(dg.IOManager):
+        def handle_output(self, context, obj):
+            raise AssertionError("called")
+
+        def load_input(self, context):
+            raise AssertionError("called")
+
+    result = _materialize_like_dagster_dbt(build_dbt_defs(attributes(project_dir)), Never())
+    assert result.success

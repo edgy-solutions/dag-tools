@@ -12,6 +12,17 @@ it back are named.
 
 ## Unreleased
 
+### Fixed
+
+- **A dbt run no longer fails when the project has an IO manager.** With `io_manager_key` (or `io_manager`) set on
+  `CustomDbtProjectComponent`, every dbt model failed after dbt had built it, with "Unexpected 'None' output value"
+  from a SQL IO manager (Dagster's `DbIOManager` or a subclass). The key is for reading a model from a Python
+  asset; dbt writes the table itself and dagster-dbt reports each model with no value. A spec with an IO manager
+  and no declared type gets the type `Any`, so Dagster handed that empty value to the IO manager. Each dbt model's
+  spec now declares the type `Nothing`: the IO manager is never asked to write, and a Python asset still reads the
+  model through it. Present since 0.23.1. No signature, export or default changed; the spec gains the metadata
+  entry `dagster/dagster_type`.
+
 ### Changed
 
 - **The full suite now runs on Windows in CI.** `test.yml` gains a blocking job, `windows py3.12`: one Python
