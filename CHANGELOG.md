@@ -10,7 +10,35 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.25.2 — 2026-12-14
+
+Cut at `663be88`, the merge of #226. It carries everything merged since `v0.25.1`: #223, #224, #225 and #226.
+
+**Who is affected:** anyone whose `CustomDbtProjectComponent` sets `io_manager_key` or `io_manager`, on every
+release since 0.23.1, where every dbt run fails with "Unexpected 'None' output value"; on an older release, removing
+`io_manager_key` / `io_manager` from the component avoids the error, at the cost of Python assets no longer reading
+dbt models through that IO manager.
+
+### Summary
+
+- **Signatures:** none changed.
+- **Exports:** none added or removed.
+- **Defaults:** none changed.
+- **Behaviour without a changed default:** a dbt model's asset spec, when the project has an IO manager, now
+  declares the output type `Nothing` (metadata entry `dagster/dagster_type`). dbt runs that failed now succeed, and
+  a Python asset still reads the model through the IO manager. Nothing changes for a project without one.
+- **Dependencies:** none changed.
+- **Repository only, not in the wheel:** a Windows job in CI, LF line endings forced by `.gitattributes`, and a
+  log file from a local run removed from `examples/` with `*.log` ignored.
+
+**Not verified by anyone.**
+
+- A real dbt build against a warehouse with an IO manager set. The fix was tested with a parsed dbt project and
+  Dagster executing the component's own assets the way dagster-dbt reports a build, into an IO manager that refuses
+  `None` as Dagster's `DbIOManager` does. dbt itself did not build a model in that test, and the DataHub plugin's IO
+  manager was not run. Chris tests a real build on a development destination at his site.
+- The dbt-to-DataHub end-to-end test runs in CI only, and it sets no IO manager, so it does not exercise this fix.
+- The suite runs on Windows in CI only; no deployment was run on Windows.
 
 ### Fixed
 
