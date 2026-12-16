@@ -12,6 +12,7 @@ from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     DltAssetGroupConfig,
     TableSpec,
+    heal_exclusions,
     build_table_hints,
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
@@ -164,7 +165,11 @@ class DltPipelineComponent(Component, Resolvable, Model):
 
             name = pipeline_name(pipeline_key, pipeline_attrs)
             pipeline_attrs.pop("name", None)
-            pydantic_config = DltAssetGroupConfig(name=name, heal=heal, **pipeline_attrs)
+            pydantic_config = DltAssetGroupConfig(
+                name=name, heal=heal,
+                heal_excluded=heal_exclusions(pipeline_key, table_config, heal),
+                **pipeline_attrs,
+            )
 
             assets = create_dlt_assets(
                 # Asset keys, when an upstream wrote the tables: that is the

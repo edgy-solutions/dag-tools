@@ -563,7 +563,9 @@ def _heal_selected(
         ).key
         if not selected or key in selected:
             names.append(resource.name)
-    return heal_before_run(pipeline, source.schema.name, names, settings)
+    return heal_before_run(
+        pipeline, source.schema.name, names, settings, getattr(config, "heal_excluded", ()),
+    )
 
 
 def _with_healed(events: Any, healed: Dict[str, str]) -> Any:
@@ -617,6 +619,7 @@ class DltRunnable:
         healed = heal_before_run(
             self.pipeline, self.source.schema.name,
             list(self.source.selected_resources), getattr(self.config, "heal", None),
+            getattr(self.config, "heal_excluded", ()),
         )
         if healed:
             logger.warning("pipeline %r: healed %s", self.pipeline.pipeline_name, healed)

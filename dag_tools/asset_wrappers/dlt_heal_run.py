@@ -4,10 +4,11 @@ No Dagster import: this runs the same from a generated asset and from the local
 dev loop. Healing is attempted only when the pipeline's ``heal:`` block turns a
 switch on; with no block the destination is never queried.
 
-A check that cannot be made (connection error, permission, a destination with no
-SQL access) is "unknown": a warning is logged, nothing is healed and the run goes
-ahead as usual. A failure of the drop itself is not unknown and propagates, so a
-half-done heal never runs on.
+A check that cannot be made (connection error, permission, timeout, a destination with
+no SQL client) FAILS the run before it loads anything, with ``HealCheckError``: a table that
+cannot be checked is not assumed healthy. ``table_config.<table>.heal: false`` leaves a
+resource out of the checks. A failure of the drop itself propagates too, so a half-done heal
+never runs on.
 """
 import logging
 from typing import Any, Collection, Dict, Iterable, Optional, Set
@@ -76,42 +77,59 @@ def empty_tables(pipeline: Any, schema_name: str, tables: Iterable[str]) -> Set[
     return found
 
 
+class HealCheckError(RuntimeError):
+    """The destination table check could not be made, so the run is stopped before it loads anything."""
+
+
+def _fail(pipeline: Any, resources: Collection[str], stage: str, exc: BaseException) -> HealCheckError:
+    names = sorted(resources)
+    return HealCheckError(
+        f"pipeline {getattr(pipeline, 'pipeline_name', None)!r}: healing is on and the destination "
+        f"table check failed while {stage}, for resource(s) {names}: {type(exc).__name__}: {exc}. "
+        f"Nothing was loaded. To turn healing off, remove the pipeline's `heal:` block, or set "
+        f"`table_config.<table>.heal: false` for the resource(s) that cannot be checked."
+    )
+
+
 def heal_before_run(
     pipeline: Any,
     schema_name: str,
     resources: Collection[str],
     settings: Optional[HealSettings],
+    exclude: Collection[str] = (),
 ) -> Dict[str, str]:
     """Drop the resources whose tables are missing or emptied; return ``{table: "missing"|"empty"}``.
 
-    Returns ``{}`` when healing is off, on a first run, when the check cannot be
-    made, and when nothing needs healing.
+    Returns ``{}`` when healing is off, on a first run, and when nothing needs healing.
+    ``exclude`` names resources (``table_config.<table>.heal: false``) left out of every check.
+    If a check cannot be made, :class:`HealCheckError` is raised before anything is loaded,
+    whatever the write disposition: a table that cannot be checked is not assumed healthy.
     """
+    skipped = {e.lower() for e in exclude}
+    resources = [r for r in resources if r.lower() not in skipped]
     if settings is None or not settings.enabled or not resources:
         return {}
+    stage = "restoring the pipeline state from the destination"
     try:
         # A fresh worker has no local state: restore it from the destination, as a run would.
         pipeline.sync_destination()
         if schema_name not in pipeline.schemas:
             return {}
         schema = pipeline.schemas[schema_name]
-        sources_state = pipeline.state.get("sources", {}).get(schema_name)
-        if not sources_state:
+        if not pipeline.state.get("sources", {}).get(schema_name):
             return {}
         tables = resource_tables(schema, resources)
         if not tables:
             return {}
         with_cursor = resources_with_cursor(pipeline, schema_name, tables)
+        stage = "checking which tables exist"
         existing = existing_tables(pipeline, [t for r in tables.values() for t in r.all])
         probe = [t for t in tables_to_probe_for_emptiness(tables, with_cursor, settings) if t in existing]
+        stage = "checking which tables are empty"
         empty = empty_tables(pipeline, schema_name, probe) if probe else set()
         plan = decide(tables, existing, empty, with_cursor, settings)
     except Exception as exc:
-        logger.warning(
-            "pipeline %r: could not check the destination tables (%s: %s); nothing healed, running as usual",
-            getattr(pipeline, "pipeline_name", None), type(exc).__name__, exc,
-        )
-        return {}
+        raise _fail(pipeline, resources, stage, exc) from exc
     return apply(pipeline, schema_name, plan)
 
 

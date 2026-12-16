@@ -134,6 +134,9 @@ def build_runnables_from_defs(
             if name in sources
         }
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
+        from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
+
+        attrs["heal_excluded"] = heal_exclusions(pipeline, specs, attrs.get("heal"))
 
     # row_filters reach the source through the query callback, exactly as in
     # the component. Resolved by the SAME function, so a local run is
