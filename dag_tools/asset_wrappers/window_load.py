@@ -112,6 +112,69 @@ def _stored_cursor(state: Dict[str, Any], source_name: str, resource: str, curso
     )
 
 
+EXTRACT_STARTED_AT = "extract_started_at"
+
+
+def _wanted(source: Any, settings: Dict[str, Any], names: Optional[Iterable[str]]) -> List[str]:
+    return [
+        n for n in (names if names is not None else settings)
+        if n in settings and n in source.resources
+        and (settings[n].cursor_cap or settings[n].load == "window")
+    ]
+
+
+def _resource_state(state: Dict[str, Any], source_name: str, resource: str, create: bool = False) -> Optional[Dict[str, Any]]:
+    node = state
+    for key in ("sources", source_name, "resources", resource):
+        if create:
+            node = node.setdefault(key, {})
+        else:
+            node = node.get(key) if isinstance(node, dict) else None
+            if node is None:
+                return None
+    return node
+
+
+def _stored_extract_started_at(state: Dict[str, Any], source_name: str, resource: str) -> Optional[datetime]:
+    node = _resource_state(state, source_name, resource)
+    raw = node.get(EXTRACT_STARTED_AT) if node else None
+    return datetime.fromisoformat(raw) if raw else None
+
+
+def _record_extract_started_at(
+    pipeline: Any, source_name: str, names: List[str], value: Optional[Any]
+) -> Dict[str, Any]:
+    """Set (or, with ``None``, remove) ``extract_started_at`` in each resource's state.
+
+    Returns the previous values, so a failed extract can put them back.
+    """
+    previous: Dict[str, Any] = {}
+    with pipeline.managed_state() as managed:
+        for name in names:
+            node = _resource_state(managed, source_name, name, create=value is not None)
+            if node is None:
+                previous[name] = None
+                continue
+            previous[name] = node.get(EXTRACT_STARTED_AT)
+            if value is None:
+                node.pop(EXTRACT_STARTED_AT, None)
+            else:
+                node[EXTRACT_STARTED_AT] = value
+    return previous
+
+
+def _restore_extract_started_at(pipeline: Any, source_name: str, previous: Dict[str, Any]) -> None:
+    with pipeline.managed_state() as managed:
+        for name, value in previous.items():
+            node = _resource_state(managed, source_name, name)
+            if node is None:
+                continue
+            if value is None:
+                node.pop(EXTRACT_STARTED_AT, None)
+            else:
+                node[EXTRACT_STARTED_AT] = value
+
+
 def prepare_run(
     pipeline: Any,
     source: Any,
@@ -127,11 +190,7 @@ def prepare_run(
     boundary are no longer the boundary.
     """
     now = now or datetime.now(timezone.utc)
-    wanted = [
-        n for n in (names if names is not None else settings)
-        if n in settings and n in source.resources
-        and (settings[n].cursor_cap or settings[n].load == "window")
-    ]
+    wanted = _wanted(source, settings, names)
     if not wanted:
         return []
     if pipeline.config.restore_from_destination and not pipeline.dev_mode:
@@ -145,9 +204,12 @@ def prepare_run(
         stored = entry.get("last_value") if entry else None
         if stored is None:
             continue
+        # The cap is the time the stored value was extracted; with none recorded
+        # (first capped run, or the cap was just turned on) it is the current time.
+        limit = _stored_extract_started_at(state, source.name, name) or now
         try:
             plans[name] = plan_window(
-                stored, now, spec.lookback_days, bool(spec.cursor_cap)
+                stored, limit, spec.lookback_days, bool(spec.cursor_cap)
             )
         except TypeError as error:
             raise WindowLoadError(
@@ -218,8 +280,10 @@ def window_run(
     record, say) therefore never deletes, and neither does one whose own
     extract failed.
     """
+    now = now or datetime.now(timezone.utc)
     targets = prepare_run(pipeline, source, settings, names, now)
-    if not targets:
+    capped = [n for n in _wanted(source, settings, names) if settings[n].cursor_cap]
+    if not targets and not capped:
         yield targets
         return
     original_extract, original_load = pipeline.extract, pipeline.load
@@ -229,7 +293,18 @@ def window_run(
         if seen["started"]:
             return original_extract(*args, **kwargs)
         seen["started"] = True
-        result = original_extract(*args, **kwargs)
+        previous: Optional[Dict[str, Any]] = None
+        if capped:
+            # In the state this package carries, beside the cursor it extracts.
+            previous = _record_extract_started_at(
+                pipeline, source.name, capped, now.astimezone(timezone.utc).isoformat()
+            )
+        try:
+            result = original_extract(*args, **kwargs)
+        except BaseException:
+            if previous is not None:
+                _restore_extract_started_at(pipeline, source.name, previous)
+            raise
         seen["armed"] = True
         return result
 
@@ -276,12 +351,17 @@ def window_adapter(
             # dlt copies the reflected key onto the incremental when it applies the
             # reflected hints, which would turn the dedup back on. An append table
             # has no use for the key, so the reflected one is dropped here.
+            keys = [column.name for column in table.primary_key.columns]
             for column in list(table.primary_key.columns):
                 column.primary_key = False
             table.primary_key = sa.PrimaryKeyConstraint()
-            # The resource itself carries the key as a hint too, and dlt copies it onto
-            # the incremental each time hints are merged.
-            dlt.current.resource().apply_hints(primary_key=())
+            # The resource carries no table-level key (``build_table_hints`` moved it to
+            # column hints), because dlt copies one onto the incremental on each merge.
+            resource = dlt.current.resource()
+            if keys:
+                # Keep the destination schema's key hints (a table's DDL may use them);
+                # only the incremental's dedup is switched off.
+                resource.apply_hints(columns=[{"name": k, "primary_key": True} for k in keys])
             wrapper.incremental.primary_key = ()
         if not spec.lookback_days:
             wrapper.bind(None)

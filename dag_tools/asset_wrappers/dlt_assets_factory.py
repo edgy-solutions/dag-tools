@@ -218,6 +218,13 @@ def build_table_hints(
                 # Append. The incremental's own dedup is switched off at run
                 # time, once the table is reflected (``window_adapter``).
                 generated["write_disposition"] = "append"
+                # A table-level key is copied onto the incremental and turns its
+                # dedup on, so the key is kept as column hints only (the
+                # destination schema keeps it, e.g. for ClickHouse's PRIMARY KEY).
+                key = generated.pop("primary_key")
+                names = [key] if isinstance(key, str) else list(key or [])
+                if names:
+                    generated["columns"] = {n: {"name": n, "primary_key": True} for n in names}
         hints[table] = {**generated, **hints.get(table, {})}
 
     return hints

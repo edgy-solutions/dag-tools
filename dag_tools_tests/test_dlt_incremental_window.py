@@ -287,8 +287,6 @@ def test_without_the_cap_a_future_row_hides_later_rows(tmp_path):
 
 
 def test_with_the_cap_a_future_row_no_longer_hides_later_rows(tmp_path):
-    # The cap moves the stored cursor to "now" at the start of the next run, so
-    # it is paired with a look-back that covers the time between two runs.
     spec = TableSpec(primary_key="id", cursor="ts", cursor_cap="now", lookback_days=2)
     h = Harness(tmp_path, {"ev": spec}, _rows())
     h.run(now=dt.datetime(2024, 5, 4, tzinfo=UTC))
@@ -301,12 +299,12 @@ def test_with_the_cap_a_future_row_no_longer_hides_later_rows(tmp_path):
 def test_the_clamped_value_is_what_the_query_used_and_what_is_persisted(tmp_path):
     spec = TableSpec(primary_key="id", cursor="ts", cursor_cap="now")
     h = Harness(tmp_path, {"ev": spec}, _rows())
-    h.run()
+    h.run(now=dt.datetime(2024, 5, 10, 8, tzinfo=UTC))
     assert h.stored()["last_value"].year == 2099
     # The future row leaves the source, so the clamped read finds nothing and the
     # stored value is whatever the run started from.
     h.sql("delete from ev where id = 4")
-    h.run(now=dt.datetime(2024, 5, 10, 8, tzinfo=UTC))
+    h.run(now=dt.datetime(2024, 5, 12, tzinfo=UTC))
     assert h.stored()["last_value"] == dt.datetime(2024, 5, 10, 8)
     # Persisted with the load: a fresh working directory restores it from the destination.
     fresh = h.new_pipeline("pd_fresh")
@@ -322,6 +320,145 @@ def test_the_boundary_hashes_are_cleared_when_clamped(tmp_path):
     h.sql("delete from ev where id = 4")
     h.run(now=dt.datetime(2024, 5, 10, tzinfo=UTC))
     assert h.stored()["unique_hashes"] == []
+
+
+T1 = dt.datetime(2024, 5, 4, tzinfo=UTC)
+T2 = dt.datetime(2024, 5, 7, tzinfo=UTC)
+_BETWEEN = "insert into ev values (5, '2024-05-06', '2024-05-06 12:00:00.000000', 0)"
+
+
+def _resource_state(pipeline) -> Dict[str, Any]:
+    return pipeline.state["sources"]["sql_database"]["resources"]["ev"]
+
+
+def test_rows_created_between_two_runs_are_loaded_with_no_lookback(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", cursor_cap="now")}, _rows())
+    h.run(now=T1)
+    h.sql(_BETWEEN)
+    h.run(now=T2)
+    # The future row is read again (a plain append keeps both copies); row 5 is the point.
+    assert sorted(set(h.ids())) == [1, 2, 3, 4, 5]
+
+
+def test_control_clamping_to_the_next_runs_now_loses_those_rows(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", cursor_cap="now")}, _rows())
+    h.run(now=T1)
+    h.sql(_BETWEEN)
+    # No recorded extraction time (a pipeline that just turned the cap on):
+    # the clamp falls back to the current time, which is the old behaviour.
+    with h.pipeline.managed_state() as state:
+        state["sources"]["sql_database"]["resources"]["ev"].pop("extract_started_at")
+    h.run(now=T2)
+    assert sorted(set(h.ids())) == [1, 2, 3, 4]
+
+
+def test_the_first_capped_run_has_no_extraction_time_and_records_one(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", cursor_cap="now")}, _rows())
+    assert "extract_started_at" not in h.pipeline.state.get("sources", {})
+    h.run(now=T1)
+    assert _resource_state(h.pipeline)["extract_started_at"] == T1.isoformat()
+
+
+def test_the_load_carries_the_value_and_its_extraction_time_together(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", cursor_cap="now")}, _rows())
+    h.run(now=T1)
+    fresh = h.new_pipeline("pd_fresh")
+    fresh.sync_destination()
+    assert h.stored(fresh)["last_value"].year == 2099
+    assert _resource_state(fresh)["extract_started_at"] == T1.isoformat()
+
+
+def test_a_failed_extract_keeps_the_old_pair(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", cursor_cap="now")}, _rows())
+    h.run(now=T1)
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("extract failed")
+
+    h.pipeline.extract = boom
+    with pytest.raises(RuntimeError):
+        h.run(now=T2)
+    h.pipeline.__dict__.pop("extract", None)
+    assert _resource_state(h.pipeline)["extract_started_at"] == T1.isoformat()
+    fresh = h.new_pipeline("pd_fresh")
+    fresh.sync_destination()
+    assert _resource_state(fresh)["extract_started_at"] == T1.isoformat()
+    assert h.stored(fresh)["last_value"].year == 2099
+
+
+def test_a_pending_package_is_loaded_with_its_own_pair(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", cursor_cap="now")}, _rows())
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("load failed")
+
+    h.pipeline.load = boom
+    with pytest.raises(RuntimeError):
+        h.run(now=T1)
+    h.pipeline.__dict__.pop("load", None)
+    h.pipeline.load()  # the pending package, outside any later run
+    fresh = h.new_pipeline("pd_fresh")
+    fresh.sync_destination()
+    assert _resource_state(fresh)["extract_started_at"] == T1.isoformat()
+    assert h.stored(fresh)["last_value"].year == 2099
+
+
+def _key_columns(pipeline) -> List[str]:
+    columns = pipeline.default_schema.tables["ev"]["columns"]
+    return [name for name, hint in columns.items() if hint.get("primary_key")]
+
+
+def test_a_new_window_table_keeps_its_key_hint_in_the_schema(tmp_path):
+    h = Harness(tmp_path, {"ev": _window_spec()}, _rows()[:3])
+    h.run()
+    assert _key_columns(h.pipeline) == ["id"]
+
+
+def test_switching_an_existing_table_to_window_changes_no_schema_hint(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts")}, _rows()[:3])
+    h.run()
+    version = h.pipeline.default_schema.version
+    h.specs = {"ev": _window_spec()}
+    h.hints = build_table_hints(h.specs, {})
+    h.settings = build_incremental_settings(h.specs)
+    h.run()
+    assert _key_columns(h.pipeline) == ["id"]
+    assert h.pipeline.default_schema.version == version
+
+
+def test_the_window_start_is_the_lower_bound_the_query_used(tmp_path):
+    import sqlalchemy as sa
+
+    spec = _window_spec(cursor_cap="now", lookback_days=2)
+    h = Harness(tmp_path, {"ev": spec}, _rows())
+    h.run(now=T1)
+    h.sql(_BETWEEN)
+    seen: Dict[str, Any] = {}
+    import dag_tools.asset_wrappers.window_load as wl
+
+    real = wl._delete_window
+
+    def record(pipeline, source, targets):
+        seen["start"] = targets[0].window_start
+        return real(pipeline, source, targets)
+
+    queries: List[Any] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if "FROM ev" in statement.upper().replace("\n", " ").replace('"', "") or "ev" in statement:
+            queries.append(parameters)
+
+    wl._delete_window = record
+    sa.event.listen(sa.engine.Engine, "before_cursor_execute", capture)
+    try:
+        h.run(now=T2)
+    finally:
+        wl._delete_window = real
+        sa.event.remove(sa.engine.Engine, "before_cursor_execute", capture)
+    # Extraction time T1 (May 4) minus two days.
+    assert seen["start"].replace(tzinfo=None) == dt.datetime(2024, 5, 2)
+    assert any("2024-05-02 00:00:00" in str(p) for p in queries)
+    assert h.ids() == [1, 2, 3, 4, 5]
 
 
 def _window_spec(**extra: Any) -> TableSpec:

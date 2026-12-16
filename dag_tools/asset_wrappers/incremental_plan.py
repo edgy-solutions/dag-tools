@@ -57,6 +57,20 @@ def _limit_like(stored: Any, now: datetime) -> Any:
     return now.astimezone(timezone.utc).date()
 
 
+def _plain(value: Any) -> Any:
+    """The stdlib value with the same fields: a difference of two of them is an exact timedelta.
+
+    A pendulum difference is a calendar interval, and adding it back across
+    decades can land a day off.
+    """
+    if isinstance(value, datetime):
+        return datetime(
+            value.year, value.month, value.day, value.hour, value.minute,
+            value.second, value.microsecond, value.tzinfo,
+        )
+    return date(value.year, value.month, value.day)
+
+
 def plan_window(
     stored: Any,
     now: datetime,
@@ -74,7 +88,7 @@ def plan_window(
         if limit < stored:
             # Adding the difference keeps the stored value's own class
             # (a pendulum DateTime stays one) and its timezone.
-            clamped, was_clamped = stored + (limit - stored), True
+            clamped, was_clamped = stored + (_plain(limit) - _plain(stored)), True
     start = clamped
     if lookback_days:
         start = clamped - timedelta(days=lookback_days)
