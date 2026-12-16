@@ -287,6 +287,11 @@ def test_the_moved_cursor_check_compares_the_name_dlt_writes() -> None:
     pipeline, source = _moved_cursor_fixture("db__sch__scans", "db__sch__scans")
     lance_kind.refuse_a_moved_cursor(pipeline, source, ["scans"], "p")
 
+    # A wanted name that normalization changes: it is compared as dlt stores it.
+    pipeline, source = _moved_cursor_fixture("DB__Sch__Scans", "DB__Sch__Scans")
+    assert list(pipeline.schemas["src"].data_tables(include_incomplete=True))[0]["name"] == "db__sch__scans"
+    lance_kind.refuse_a_moved_cursor(pipeline, source, ["scans"], "p")
+
     pipeline, source = _moved_cursor_fixture("scans", "db__sch__scans")
     with pytest.raises(ValueError) as refused:
         lance_kind.refuse_a_moved_cursor(pipeline, source, ["scans"], "p")
