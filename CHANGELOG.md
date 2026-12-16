@@ -14,6 +14,19 @@ it back are named.
 
 ### Changed
 
+- **`select_columns` now narrows the source SELECT for SQL source kinds.** Before, every column was read and moved
+  and the map after extraction dropped the unwanted ones. A query adapter now limits the SELECT list to exactly the
+  `select_columns` of that table; the reflected table is left whole, so the schema dlt builds and the loaded rows are
+  as before, and the map after extraction still runs. A row-filter or user query callback runs after the narrowing and
+  may filter on a column that is not selected. A name in `select_columns` the table lacks is ignored, as before; if
+  none exist the query stays whole. No signature, export or default changed.
+  Known limits: tables an MSSQL source loads through change tracking use their own generators that never see a query
+  adapter, so they stay on the map alone; non-SQL source kinds are untouched. Two existing behaviours are not altered:
+  a table whose incremental cursor is not in `select_columns` fails on its first run with `IncrementalCursorPathMissing`
+  (the map removes the cursor before the incremental step), and a merge whose key is not in `select_columns` does not
+  deduplicate. Tested on SQLite and DuckDB only. Not verified by anyone against a real Oracle, MSSQL or Snowflake
+  server.
+
 - **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
   to its vendor unless told not to. From a site's network that call leaves the site, and where outbound TLS is
   intercepted it fails and retries for several seconds after every ingestion. The CLI's environment now sets
