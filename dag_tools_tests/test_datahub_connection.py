@@ -84,14 +84,18 @@ class _Log:
         self.errors.append(message)
 
 
-def _publish(
+def _publish_raw(
     component: CustomDbtProjectComponent, run_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> Tuple[Dict[str, Any], List[str]]:
-    """Run the publish step with the CLI stubbed; its recipe and the errors it logged."""
+) -> Tuple[str, Dict[str, str], List[str]]:
+    """Run the publish step with the CLI stubbed: the recipe file's text, the CLI's environment
+    and the errors it logged. The text is empty and the environment too if the CLI never ran."""
     from dag_tools.components.dbt_project import component as module
 
+    seen: Dict[str, Dict[str, str]] = {"env": {}}
+
     class _FakePopen:
-        def __init__(self, cmd: Any, cwd: Any = None, **kwargs: Any) -> None:
+        def __init__(self, cmd: Any, cwd: Any = None, env: Any = None, **kwargs: Any) -> None:
+            seen["env"] = dict(env or {})
             self.returncode = 0
 
         def communicate(self) -> Any:
@@ -102,8 +106,23 @@ def _publish(
     log = _Log()
     component._publish_to_datahub(run_dir, SimpleNamespace(log=log), "postgres")  # type: ignore[arg-type]
     recipe_path = run_dir / "recipe.yaml"
-    recipe = yaml.safe_load(recipe_path.read_text()) if recipe_path.exists() else {}
-    return recipe, log.errors
+    text = recipe_path.read_text() if recipe_path.exists() else ""
+    return text, seen["env"], log.errors
+
+
+def _publish(
+    component: CustomDbtProjectComponent, run_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Run the publish step with the CLI stubbed; the recipe as the CLI reads it, and the errors.
+
+    The recipe is resolved against the CLI's environment by DataHub's own loader, as
+    `datahub ingest -c` does, so a value the recipe names by variable is the value the CLI sees.
+    """
+    from datahub.configuration.config_loader import resolve_env_variables
+
+    text, env, errors = _publish_raw(component, run_dir, monkeypatch)
+    recipe = yaml.safe_load(text) if text else {}
+    return (resolve_env_variables(recipe, environ=env) if recipe else {}), errors
 
 
 # dbt -------------------------------------------------------------------------------------
@@ -146,6 +165,70 @@ def test_dbt_an_unset_token_falls_back_to_the_standard_variable(
     monkeypatch.setenv("DATAHUB_TOKEN", "pat-standard")
     recipe, _ = _publish(component, tmp_path / "run", monkeypatch)
     assert recipe["sink"]["config"]["token"] == "pat-standard"
+
+
+def test_dbt_the_token_is_never_written_to_the_recipe_file(
+    project_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    component = _load_dbt(project_dir, {"connection": REF})
+    monkeypatch.setenv("DH_TEST_URL", "http://gms:8080")
+    monkeypatch.setenv("DH_TEST_TOKEN", "pat-kept-off-disk")
+    text, env, _ = _publish_raw(component, tmp_path / "run", monkeypatch)
+    assert "pat-kept-off-disk" not in text
+    assert yaml.safe_load(text)["sink"]["config"]["token"] == "${DAG_TOOLS_DATAHUB_SINK_TOKEN}"
+    assert env["DAG_TOOLS_DATAHUB_SINK_TOKEN"] == "pat-kept-off-disk"
+
+
+def test_dbt_no_token_puts_no_token_in_the_recipe_or_the_environment(
+    project_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DATAHUB_TOKEN", raising=False)
+    component = _load_dbt(project_dir, {"server": "http://gms:8080"})
+    text, env, _ = _publish_raw(component, tmp_path / "run", monkeypatch)
+    assert "token" not in yaml.safe_load(text)["sink"]["config"]
+    assert "DAG_TOOLS_DATAHUB_SINK_TOKEN" not in env
+
+
+def test_dbt_the_cli_runs_with_telemetry_off(
+    project_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DATAHUB_TELEMETRY_ENABLED", raising=False)
+    component = _load_dbt(project_dir, {"server": "http://gms:8080"})
+    _, env, _ = _publish_raw(component, tmp_path / "run", monkeypatch)
+    assert env["DATAHUB_TELEMETRY_ENABLED"] == "false"
+    assert "DATAHUB_TELEMETRY_ENABLED" not in os.environ  # this process is left as it was
+
+
+def test_dbt_an_operators_telemetry_setting_is_kept(
+    project_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATAHUB_TELEMETRY_ENABLED", "true")
+    component = _load_dbt(project_dir, {"server": "http://gms:8080"})
+    _, env, _ = _publish_raw(component, tmp_path / "run", monkeypatch)
+    assert env["DATAHUB_TELEMETRY_ENABLED"] == "true"
+
+
+def test_dbt_freshness_raise_on_error_is_read_from_yaml_and_defaults_to_true(
+    project_dir: Path,
+) -> None:
+    context = _Context(_connections(), True)
+    model_cls = CustomDbtProjectComponent.get_model_cls()
+    default = CustomDbtProjectComponent.load(
+        model_cls(**attributes(project_dir, datahub_config={"server": "http://gms:8080"})),
+        context,  # type: ignore[arg-type]
+    )
+    assert default.freshness_raise_on_error is True
+    opted_out = CustomDbtProjectComponent.load(
+        model_cls(
+            **attributes(
+                project_dir,
+                datahub_config={"server": "http://gms:8080"},
+                freshness_raise_on_error=False,
+            )
+        ),
+        context,  # type: ignore[arg-type]
+    )
+    assert opted_out.freshness_raise_on_error is False
 
 
 def test_dbt_a_written_server_still_defaults_to_localhost(

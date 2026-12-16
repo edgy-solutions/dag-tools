@@ -12,6 +12,35 @@ it back are named.
 
 ## Unreleased
 
+### Changed
+
+- **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
+  to its vendor unless told not to. From a site's network that call leaves the site, and where outbound TLS is
+  intercepted it fails and retries for several seconds after every ingestion. The CLI's environment now sets
+  `DATAHUB_TELEMETRY_ENABLED=false` unless that variable is already set, so an operator who wants telemetry sets
+  it to `true`. **A default changed**: before, telemetry was on unless the process's environment turned it off.
+  No signature or export changed. This process's own environment is not changed.
+
+### Added
+
+- **`freshness_raise_on_error` on `CustomDbtProjectComponent` (opt-in, default `true`).** With `datahub_config`
+  set, the component runs `dbt source snapshot-freshness` before the build. dbt exits 1 when a source is past its
+  `error_after`, and the run fails before anything is built. That stays the default. `freshness_raise_on_error:
+  false` logs the failure as a warning and runs the build; DataHub gets whatever freshness dbt recorded. Without
+  `datahub_config` there is no freshness step and the key does nothing. A new field; no existing signature,
+  export or default changed.
+
+### Fixed
+
+- **The DataHub token is no longer written into the recipe file.** The publish step writes `recipe.yaml` into the
+  dbt target directory, and the sink's token used to be in it in plain text. The recipe now holds
+  `${DAG_TOOLS_DATAHUB_SINK_TOKEN}`. The token goes only into the CLI's environment, and the CLI expands it when it
+  reads the recipe. DataHub's loader also registers a value it expands this way for masking in its own output
+  (read from DataHub's code; not checked against a live CLI). No signature, export or default changed. The token
+  is resolved as before: `datahub_config.token`, the connection, then `DATAHUB_TOKEN`.
+
+### Added: incremental settings on SQL tables
+
 Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
 
 - `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime).
