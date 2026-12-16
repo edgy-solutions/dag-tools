@@ -35,6 +35,12 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
     DltAssetConfig,
     _LocalFilesystemCredentials,
 )
+from dag_tools.asset_wrappers.clickhouse_options import (
+    apply_clickhouse_options,
+    prepare_clickhouse_run,
+    reflect_sql_columns,
+    refuse_unless_clickhouse,
+)
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
 from dag_tools.asset_wrappers.sources.sql_ct_database import sql_ct_database
 from dlt.sources.sql_database import sql_database
@@ -153,6 +159,7 @@ def get_destination(
     vars: Dict[str, Any] = None,
     database: str = None,
     config_name: str = "dest_config",
+    clickhouse_options: bool = False,
 ) -> Any:
     """Build the dlt destination ``credentials.drivername`` names.
 
@@ -213,6 +220,13 @@ def get_destination(
             
         elif credentials.drivername == "clickhouse":
             config.setdefault("staging_use_https", False)
+            if clickhouse_options:
+                # Only a pipeline with a `clickhouse` block gets the subclass; every
+                # other one gets stock dlt, so nothing changes until someone opts in.
+                from dag_tools.asset_wrappers.clickhouse_destination import (
+                    ClickHouseWithLowCardinality,
+                )
+                return ClickHouseWithLowCardinality(credentials=credentials, **config)
             return dlt.destinations.clickhouse(credentials=credentials, **config)
         elif credentials.drivername == "databricks":
             return dlt.destinations.databricks(credentials=credentials, **config)
@@ -420,6 +434,8 @@ def build_dlt_source(
         for table in source.resources:
             source.resources[table].add_map(make_add_timestamp())
 
+    apply_clickhouse_options(source, config.clickhouse_options)
+
     for table, hint in config.hints.items():
         if table in lister_cursors:
             # The file lister holds this cursor; the rows take the rest of the hint.
@@ -532,6 +548,11 @@ def instantiate_assets(
     )
     def dlt_asset(context: AssetExecutionContext, dlt: DagsterDltResource, config: DltAssetConfig):
         restore_source_schema(source, build_time_schema)
+        prepare_clickhouse_run(
+            group_config.name or database, dlt_pipeline,
+            lambda: _source_columns(base, schema, group_config.clickhouse_options),
+            group_config.clickhouse_options,
+        )
         yield from run_kind.execute(
             context, dlt,
             base=base, pipeline=dlt_pipeline, config=group_config,
@@ -574,6 +595,7 @@ class DltRunnable:
     dest_schema: str
     kind: Any = None
     config: Any = None
+    base: Any = None
 
     def run(self, refresh: bool = False, **kwargs):
         """Extract, normalize and load. Same call the Dagster asset makes.
@@ -593,6 +615,11 @@ class DltRunnable:
             }
         elif refresh:
             raise ValueError("refresh needs the unit's source kind, and this runnable has none")
+        options = getattr(self.config, "clickhouse_options", None) or {}
+        prepare_clickhouse_run(
+            getattr(self.config, "name", None) or self.database, self.pipeline,
+            lambda: _source_columns(self.base, self.schema, options), options,
+        )
         return self.pipeline.run(self.source.parallelize(), **kwargs)
 
     def extract(self, **kwargs):
@@ -710,9 +737,17 @@ def _units_from_mapping(
             ):
                 credentials.database = getattr(base["creds"], "database", database)
 
+            if not destination_override:
+                refuse_unless_clickhouse(
+                    config.name or database, config.clickhouse_options,
+                    getattr(credentials, "drivername", None),
+                )
+            # The flag is passed only when set, so a pipeline with no block calls
+            # `get_destination` exactly as before.
+            extra = {"clickhouse_options": True} if config.clickhouse_options else {}
             destination = destination_override or get_destination(
                 credentials, dest_config.get("destination", {}),
-                vars=ENV_VARS, database=database,
+                vars=ENV_VARS, database=database, **extra,
             )
             effective_dest_schema = (
                 config.dest_schema
@@ -763,6 +798,27 @@ def _refuse_blobs_for_other_kinds(kind: Any, config: DltAssetGroupConfig) -> Non
         )
 
 
+def _source_columns(base: Dict[str, Any], schema: str, options: Mapping[str, Any]) -> Dict[str, Dict[str, str]]:
+    """The columns of each table a ``clickhouse`` block names, read from the SQL source.
+
+    A file source has no reflection to ask, so it returns nothing and the columns are not checked
+    before the run (the destination client still refuses a LowCardinality column that is not text).
+    """
+    if base["creds"].drivername == "filesystem":
+        return {}
+    return reflect_sql_columns(base["creds"], schema, list(options))
+
+
+def _refuse_clickhouse_for_other_kinds(kind: Any, config: DltAssetGroupConfig) -> None:
+    """Only the SQL and file sources apply ``clickhouse`` options; any other kind refuses them."""
+    if config.clickhouse_options and kind is not LEGACY:
+        tables = ", ".join(f"table_config.{t}.clickhouse" for t in sorted(config.clickhouse_options))
+        raise ValueError(
+            f"pipeline '{config.name}': {tables} is set, but this source kind does not "
+            f"apply ClickHouse table options; an ignored block is a trap. Remove it."
+        )
+
+
 def build_dlt_runnables(
     sources,
     source_config: Dict[str, Any],
@@ -783,6 +839,7 @@ def build_dlt_runnables(
     kind = resolve_source_kind(source_config)
     kind.validate(source_config)
     _refuse_blobs_for_other_kinds(kind, config)
+    _refuse_clickhouse_for_other_kinds(kind, config)
     _specs, units = kind.prepare_units(
         sources, source_config, dest_config, config,
         staging=staging, staging_config=staging_config,
@@ -804,6 +861,7 @@ def build_dlt_runnables(
             dest_schema=unit["dest_schema"],
             kind=unit["kind"],
             config=config,
+            base=unit["base"],
         ))
     write_env_vars()
     return runnables
@@ -835,6 +893,7 @@ def create_dlt_assets(
             f"(type {source_config.get('type')!r}); an ignored field is a trap. Remove it."
         )
     _refuse_blobs_for_other_kinds(kind, config)
+    _refuse_clickhouse_for_other_kinds(kind, config)
     kind.validate_group(config)
     specs, units = kind.prepare_units(
         sources, source_config, dest_config, config,
