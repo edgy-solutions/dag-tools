@@ -208,6 +208,29 @@ def test_dbt_an_operators_telemetry_setting_is_kept(
     assert env["DATAHUB_TELEMETRY_ENABLED"] == "true"
 
 
+def test_dbt_freshness_raise_on_error_is_read_from_yaml_and_defaults_to_true(
+    project_dir: Path,
+) -> None:
+    context = _Context(_connections(), True)
+    model_cls = CustomDbtProjectComponent.get_model_cls()
+    default = CustomDbtProjectComponent.load(
+        model_cls(**attributes(project_dir, datahub_config={"server": "http://gms:8080"})),
+        context,  # type: ignore[arg-type]
+    )
+    assert default.freshness_raise_on_error is True
+    opted_out = CustomDbtProjectComponent.load(
+        model_cls(
+            **attributes(
+                project_dir,
+                datahub_config={"server": "http://gms:8080"},
+                freshness_raise_on_error=False,
+            )
+        ),
+        context,  # type: ignore[arg-type]
+    )
+    assert opted_out.freshness_raise_on_error is False
+
+
 def test_dbt_a_written_server_still_defaults_to_localhost(
     project_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

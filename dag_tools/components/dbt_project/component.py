@@ -127,6 +127,15 @@ class CustomDbtProjectComponent(DbtProjectComponent):
             "`<prefix>_<KEY>`. One trailing `_` on the prefix is ignored."
         ))
     ] = None
+    freshness_raise_on_error: Annotated[
+        bool,
+        Resolver.default(description=(
+            "Only with `datahub_config`, which runs `dbt source snapshot-freshness` before the "
+            "build. `true` (the default): a failed freshness check, such as a source past its "
+            "`error_after`, fails the run and nothing is built. `false`: the failure is logged as "
+            "a warning and the build runs; DataHub gets whatever freshness dbt recorded."
+        ))
+    ] = True
 
     def __post_init__(self) -> None:
         _datahub.reference(self.datahub_config)  # refuse a bad shape before anything else
@@ -321,8 +330,17 @@ class CustomDbtProjectComponent(DbtProjectComponent):
         # find -- in practice sources.json, which only `source
         # snapshot-freshness` writes. So pin the first invocation's directory
         # and thread it through the rest; then every artifact lands together.
-        freshness_invocation = dbt.cli(["source", "snapshot-freshness"], context=context)
+        freshness_invocation = dbt.cli(
+            ["source", "snapshot-freshness"],
+            context=context,
+            raise_on_error=self.freshness_raise_on_error,
+        )
         yield from freshness_invocation.stream()
+        if not self.freshness_raise_on_error and not freshness_invocation.is_successful():
+            context.log.warning(
+                "dbt source snapshot-freshness failed; building anyway because "
+                "freshness_raise_on_error is false"
+            )
 
         target_path = Path(freshness_invocation.target_path)
 

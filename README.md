@@ -264,6 +264,8 @@ datahub_config:
 
 Only `server` and `token` are read from the connection; a key also written in `datahub_config` is refused. If the server variable is unset, the dbt DataHub publish fails naming it (a written `server` still defaults to `http://localhost:8080`).
 
+With `datahub_config` set, the component runs `dbt source snapshot-freshness` before the build, and a failed check (a source past its `error_after`) fails the run. To log it as a warning and build anyway, set `freshness_raise_on_error: false`. `datahub ingest` runs with `DATAHUB_TELEMETRY_ENABLED=false` unless that variable is already set.
+
 Instead of writing each login variable, a project can name a connection (or a SQL IO manager) in a `ConnectionsComponent` file:
 
 ```yaml
