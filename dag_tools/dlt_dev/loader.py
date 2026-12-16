@@ -137,8 +137,11 @@ def build_runnables_from_defs(
             if name in sources
         }
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
-        if build_incremental_settings(specs):
-            attrs["incremental_settings"] = build_incremental_settings(specs)
+        incremental = build_incremental_settings(
+            specs, attrs["hints"], (attrs.get("pipeline_kwargs") or {}).get("write_disposition")
+        )
+        if incremental:
+            attrs["incremental_settings"] = incremental
 
     # row_filters reach the source through the query callback, exactly as in
     # the component. Resolved by the SAME function, so a local run is

@@ -155,17 +155,48 @@ def _refuse_incremental_settings(table: str, spec: "TableSpec") -> None:
         )
 
 
-def build_incremental_settings(table_config: Dict[str, "TableSpec"]) -> Dict[str, "TableSpec"]:
+def _disposition_name(value: Any) -> Optional[str]:
+    """The disposition name from dlt's shorthand string or its dict form."""
+    if isinstance(value, dict):
+        value = value.get("disposition")
+    return value if isinstance(value, str) else None
+
+
+def build_incremental_settings(
+    table_config: Dict[str, "TableSpec"],
+    hints: Optional[Dict[str, Any]] = None,
+    write_disposition: Any = None,
+) -> Dict[str, "TableSpec"]:
     """The tables that carry a cap, a look-back or a window, for the run-time half.
 
     Empty for a pipeline that sets none of them, which leaves the run untouched.
+    ``hints`` (the merged per-table hints) and the pipeline-level
+    ``write_disposition`` give a table's effective disposition; ``cursor_cap`` on
+    a table that appends without a window is refused, because the cap re-reads
+    the rows at the clamped value and a plain append would duplicate them.
     """
-    return {
+    settings = {
         table: spec for table, spec in table_config.items()
         if spec.cursor and (
             spec.lookback_days or spec.cursor_cap == "now" or spec.load == "window"
         )
     }
+    for table, spec in settings.items():
+        if spec.cursor_cap != "now" or spec.load == "window":
+            continue
+        effective = (
+            _disposition_name((hints or {}).get(table, {}).get("write_disposition"))
+            or _disposition_name(write_disposition)
+            or "append"
+        )
+        if effective == "append":
+            raise ValueError(
+                f"table_config for '{table}': cursor_cap re-reads the rows at the "
+                f"clamped value, and this table appends, so they would be loaded twice. "
+                f"Either merge (write_disposition: merge with a primary_key) or set "
+                f"load: window."
+            )
+    return settings
 
 
 def build_table_hints(

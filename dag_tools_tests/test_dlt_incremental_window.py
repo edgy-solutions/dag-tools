@@ -205,7 +205,7 @@ def test_window_hints_are_append():
 
 
 def test_the_settings_travel_through_the_group_config():
-    settings = build_incremental_settings(_spec(cursor="d", cursor_cap="now"))
+    settings = build_incremental_settings(_spec(cursor="d", cursor_cap="now"), write_disposition="merge")
     config = DltAssetGroupConfig(name="p", incremental_settings=settings)
     assert config.incremental_settings["t"].cursor_cap == "now"
 
@@ -220,8 +220,7 @@ class Harness:
         self.src = tmp_path / "src.db"
         self.tmp = tmp_path
         self.specs = specs
-        self.hints = build_table_hints(specs, {})
-        self.settings = build_incremental_settings(specs)
+        self.set_specs(specs)
         self.adapter = True  # False leaves dlt's own dedup on
         con = sqlite3.connect(self.src)
         con.execute("create table ev (id integer primary key, d date, ts timestamp, n integer)")
@@ -230,6 +229,16 @@ class Harness:
         con.close()
         self.destination = dlt.destinations.duckdb(str(tmp_path / "dst.duckdb"))
         self.pipeline = self.new_pipeline("pd")
+
+    def set_specs(self, specs: Dict[str, TableSpec]) -> None:
+        """Hints and settings as the components build them; a capped table merges."""
+        self.specs = specs
+        hints = build_table_hints(specs, {})
+        for table, spec in specs.items():
+            if spec.cursor_cap and spec.load != "window":
+                hints[table]["write_disposition"] = "merge"
+        self.hints = hints
+        self.settings = build_incremental_settings(specs, hints)
 
     def new_pipeline(self, folder: str):
         return dlt.pipeline(
@@ -418,9 +427,7 @@ def test_switching_an_existing_table_to_window_changes_no_schema_hint(tmp_path):
     h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts")}, _rows()[:3])
     h.run()
     version = h.pipeline.default_schema.version
-    h.specs = {"ev": _window_spec()}
-    h.hints = build_table_hints(h.specs, {})
-    h.settings = build_incremental_settings(h.specs)
+    h.set_specs({"ev": _window_spec()})
     h.run()
     assert _key_columns(h.pipeline) == ["id"]
     assert h.pipeline.default_schema.version == version
@@ -595,3 +602,25 @@ def test_lookback_on_an_integer_cursor_is_refused_naming_table_and_column(tmp_pa
         text += str(chain)
         chain = chain.__cause__
     assert "lookback_days" in text and "'ev'" in text and "'n'" in text
+
+
+@pytest.mark.parametrize("kwargs,hints,pipeline_wd", [
+    ({}, {}, None),
+    ({}, {"t": {"write_disposition": "append"}}, "merge"),
+    ({}, {}, "append"),
+])
+def test_cursor_cap_on_an_appending_table_is_refused(kwargs, hints, pipeline_wd):
+    specs = {"t": TableSpec(primary_key="id", cursor="ts", cursor_cap="now", **kwargs)}
+    with pytest.raises(ValueError, match=r"'t'.*cursor_cap.*merge.*load: window"):
+        build_incremental_settings(specs, hints, pipeline_wd)
+
+
+@pytest.mark.parametrize("hints,pipeline_wd,load", [
+    ({"t": {"write_disposition": "merge"}}, None, None),
+    ({"t": {"write_disposition": {"disposition": "merge", "strategy": "delete-insert"}}}, None, None),
+    ({}, "merge", None),
+    ({}, None, "window"),
+])
+def test_cursor_cap_is_accepted_with_a_merge_or_a_window(hints, pipeline_wd, load):
+    specs = {"t": TableSpec(primary_key="id", cursor="ts", cursor_cap="now", load=load)}
+    assert "t" in build_incremental_settings(specs, hints, pipeline_wd)

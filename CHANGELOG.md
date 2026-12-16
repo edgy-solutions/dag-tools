@@ -18,9 +18,9 @@ Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With
 - `cursor_cap: now`: before the run, clamp the stored cursor to the time it was extracted (recorded as `extract_started_at` in the resource's state with the cursor), clearing its boundary hashes when it clamps. With no recorded time it clamps to the current time.
 - `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
 - `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server.
-- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column.
+- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` on a table whose effective write disposition is append, without `load: window`, is refused (the cap re-reads rows at the clamped value, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
 
-Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination.
+Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
 
 ## 0.25.2 — 2026-12-14
 

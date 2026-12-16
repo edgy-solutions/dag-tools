@@ -485,7 +485,10 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
             pipeline_attrs["hints"] = build_table_hints(
                 table_config, pipeline_attrs.pop("hints", None) or {}
             )
-            incremental_settings = build_incremental_settings(table_config)
+            incremental_settings = build_incremental_settings(
+                table_config, pipeline_attrs["hints"],
+                (pipeline_attrs.get("pipeline_kwargs") or {}).get("write_disposition"),
+            )
             if incremental_settings:
                 pipeline_attrs["incremental_settings"] = incremental_settings
 
