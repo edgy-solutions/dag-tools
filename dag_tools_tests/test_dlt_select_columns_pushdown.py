@@ -202,13 +202,14 @@ def _merge_twice(source_db, tmp_path, name):
               hints={"items": {"primary_key": "id"}},
               pipeline_kwargs={"write_disposition": "merge"})
     wh = _run(source_db, tmp_path, name, **kw)
+    first = _table(wh)
     conn = sqlite3.connect(source_db)
     conn.execute("UPDATE items SET name='z' WHERE id=2")
     conn.commit()
     conn.close()
     _run(source_db, tmp_path, name, **kw)
     cols, rows = _table(wh)
-    return cols, sorted(map(tuple, rows), key=repr)
+    return first, (cols, sorted(map(tuple, rows), key=repr))
 
 
 def test_key_outside_select_columns_loads_as_it_does_today(tmp_path, monkeypatch):
@@ -221,6 +222,13 @@ def test_key_outside_select_columns_loads_as_it_does_today(tmp_path, monkeypatch
     _make_source(tmp_path / "b" / "s.db")
     pushed = _merge_twice(tmp_path / "b" / "s.db", tmp_path / "b", "mrg_push")
     assert pushed == control
+    # The exact rows, as read from an unmodified master: every key is null
+    # (the map removed it) so the rows collapse on the first load and the
+    # second run adds a duplicate. Pushdown must not change either figure.
+    cols = ["id", "name", "note", "changed_on", "qty"]
+    row = (None, "a", None, None, None)
+    assert pushed[0] == (cols, [row])
+    assert pushed[1] == (cols, [row, row])
 
 
 def test_without_select_columns_the_query_reads_every_column(source_db, tmp_path, statements):
