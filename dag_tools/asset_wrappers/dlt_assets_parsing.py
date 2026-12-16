@@ -1,4 +1,5 @@
 import copy
+import inspect
 import logging
 import os
 from dataclasses import dataclass
@@ -319,6 +320,42 @@ def dlt_assets_with_io_managers(
     )
 
 
+def _make_select_pushdown_adapter(
+    config: DltAssetGroupConfig,
+    inner: Optional[Callable],
+) -> Callable:
+    """A dlt ``query_adapter_callback`` that narrows the SELECT list.
+
+    The statement then names exactly the columns in ``select_columns``. The table is left whole, so the schema dlt builds from it is unchanged;
+    and the map applied after extraction stays, so the loaded rows are what
+    that map alone would give. Row filters may therefore still name a column
+    that is not selected, since a WHERE does not need it in the SELECT list.
+
+    ``inner`` (the row-filter / user query callback) runs on the narrowed
+    query. A name in ``select_columns`` that the table lacks is ignored, as
+    the map ignores it; if none of the selected names exist the query is left
+    whole.
+    """
+    try:
+        inner_arity = len(inspect.signature(inner).parameters) if inner else 0
+    except (TypeError, ValueError):
+        inner_arity = 4
+
+    def adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
+        selected = config.select_columns.get(table.name)
+        if selected:
+            columns = [c for c in table.columns if c.name in set(selected)]
+            if columns:
+                query = query.with_only_columns(*columns)
+        if inner is None:
+            return query
+        if inner_arity == 2:
+            return inner(query, table)
+        return inner(query, table, incremental, engine)
+
+    return adapter
+
+
 def build_dlt_source(
     base: Dict[str, Any],
     database: str,
@@ -391,6 +428,10 @@ def build_dlt_source(
         source = filesystem_source()
     else:
         func = sql_ct_database if "mssql" in base["creds"].drivername else sql_database
+        # Push select_columns down to the SELECT list; the map below still
+        # runs, so only the read narrows.
+        if config.select_columns:
+            query_callback = _make_select_pushdown_adapter(config, query_callback)
         source = func(
             defer_table_reflect=defer_table_reflect,
             credentials=base["creds"],
