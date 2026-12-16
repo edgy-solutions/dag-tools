@@ -72,11 +72,21 @@ class Env:
         con.close()
 
     def ids(self, table):
+        return sorted(self.load_ids(table))
+
+    def load_ids(self, table):
+        """``{id: _dlt_load_id}``: which load last wrote each row."""
         con = duckdb.connect((self.tmp_path / "w.duckdb").as_posix(), read_only=True)
         try:
-            return sorted(r[0] for r in con.execute(f"select id from raw.{table}").fetchall())
+            return dict(con.execute(f"select id, _dlt_load_id from raw.{table}").fetchall())
         finally:
             con.close()
+
+    def rename_source_table(self, old, new):
+        con = sqlite3.connect(self.tmp_path / "source.db")
+        con.execute(f"ALTER TABLE {old} RENAME TO {new}")
+        con.commit()
+        con.close()
 
 
 def _failure_text(result):
@@ -103,7 +113,87 @@ def test_three_runs_in_one_process_each_load_only_their_new_rows(tmp_path, monke
         env.add_widget(row_id)
         env.drop_local_state()
         assert env.run().success
-    assert env.ids("widgets") == [1, 2, 3]
+    # Each run wrote only its new row: a run that re-read every row would give the
+    # same ids under merge, but would stamp them all with its own load id.
+    widgets = env.load_ids("widgets")
+    assert sorted(widgets) == [1, 2, 3]
+    assert len(set(widgets.values())) == 3
+    assert env.load_ids("gadgets") == {1: widgets[1]}
+
+
+class _LoadFailsOnce:
+    """Make dlt's load step raise on the next run only: extract and normalize have run."""
+
+    def __init__(self, monkeypatch):
+        from dlt.pipeline.pipeline import Pipeline
+
+        self.armed = False
+        real = Pipeline.load
+
+        def load(pipeline, *args, **kwargs):
+            if self.armed:
+                self.armed = False
+                raise RuntimeError("planted load failure")
+            return real(pipeline, *args, **kwargs)
+
+        monkeypatch.setattr(Pipeline, "load", load)
+
+
+def _source_query_fails(env, monkeypatch):
+    env.rename_source_table("widgets", "widgets_away")
+    return lambda: env.rename_source_table("widgets_away", "widgets")
+
+
+def _arm_load_failure(env, monkeypatch):
+    planted = _LoadFailsOnce(monkeypatch)
+    planted.armed = True
+    return lambda: None
+
+
+def test_a_first_run_that_fails_in_load_does_not_break_the_next_run(tmp_path, monkeypatch):
+    """The process's first run of the pipeline fails in load; the next run succeeds and loads every row.
+
+    On a pipeline's first run dlt has no stored schema to swap in, so extract and
+    normalize write into the source's own schema object, and a failed load leaves it
+    so. A restore made only after a run that ends normally would let the second run
+    start from that schema.
+    """
+    env = Env(tmp_path, monkeypatch)
+    _arm_load_failure(env, monkeypatch)
+    failed = env.run()
+    assert not failed.success
+    assert "planted load failure" in _failure_text(failed)
+    env.add_widget(2)
+    env.drop_local_state()
+    after = env.run()
+    assert after.success, _failure_text(after)
+    assert env.ids("widgets") == [1, 2]
+    assert env.ids("gadgets") == [1]
+
+
+@pytest.mark.parametrize("failure", ["extract", "load"])
+def test_a_run_that_fails_does_not_break_the_next_run(tmp_path, monkeypatch, failure):
+    """A run that raises after dlt has swapped ``source.schema`` must not leave the swap behind.
+
+    dlt replaces the source's schema at the start of extract and does not put it back
+    when a later step raises. ``extract``: the source table is gone, so extraction
+    fails. ``load``: extract and normalize finish, then the load step raises. A restore
+    made only after a run that ends normally would let the next run start from the
+    leftover schema.
+    """
+    env = Env(tmp_path, monkeypatch)
+    assert env.run().success
+    undo = (_source_query_fails if failure == "extract" else _arm_load_failure)(env, monkeypatch)
+    env.drop_local_state()
+    failed = env.run()
+    assert not failed.success
+    assert ("widgets" if failure == "extract" else "planted load failure") in _failure_text(failed)
+    undo()
+    env.add_widget(2)
+    env.drop_local_state()
+    after = env.run()
+    assert after.success, _failure_text(after)
+    assert env.ids("widgets") == [1, 2]
     assert env.ids("gadgets") == [1]
 
 
