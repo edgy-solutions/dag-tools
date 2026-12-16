@@ -38,6 +38,15 @@ it back are named.
   reads the recipe. DataHub's loader also registers a value it expands this way for masking in its own output
   (read from DataHub's code; not checked against a live CLI). No signature, export or default changed. The token
   is resolved as before: `datahub_config.token`, the connection, then `DATAHUB_TOKEN`.
+- **A dlt pipeline run a second time in the same process no longer fails in extract with `KeyError: 'name'`.**
+  The source is built once, when definitions load, and every run reuses it. dlt's extract step leaves
+  `source.schema` replaced by a clone of the pipeline's schema. dagster-dlt 0.29 drops the pipeline's local state
+  before each run, so the second run merged the first run's leftover schema and failed. A subset run after a full
+  run failed the same way, because it clones the shared source. Each run of a generated dlt asset now starts from
+  a copy of the schema the source had at build time (`restore_source_schema` in `dlt_assets_parsing`). A process
+  that loads definitions afresh for every run was not affected. Seen on Dagster 1.13.1, dagster-dlt 0.29.1 and
+  dlt 1.33.0; dagster-dlt 0.28 and older did not drop the local state, so the failure did not show there. No
+  signature, export or default changed.
 
 ## 0.25.2 — 2026-12-14
 
