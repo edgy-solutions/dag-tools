@@ -22,6 +22,26 @@ from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig
 from dag_tools.asset_wrappers.dlt_assets_parsing import build_dlt_runnables
 
 
+@pytest.fixture(autouse=True)
+def _own_pipeline_state(tmp_path, monkeypatch):
+    """Pipeline state lives in the test's folder, so no run reads another's."""
+    # The active run context fixes its data folder at import, so DLT_DATA_DIR
+    # set now would not move it; dlt asks the context for the pipelines folder.
+    from dlt.common.runtime import run_context
+
+    context = run_context.active()
+    original = context.get_data_entity
+    home = tmp_path / "dlt_home"
+
+    def get_data_entity(entity):
+        if entity == "pipelines":
+            return (home / "pipelines").as_posix()
+        return original(entity)
+
+    monkeypatch.setattr(context, "get_data_entity", get_data_entity)
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.fixture
 def statements():
     seen = []
@@ -75,9 +95,7 @@ def _run(source_db, tmp_path, name, **config_kw):
         "schema": "raw",
     }
     warehouse = tmp_path / f"{name}.duckdb"
-    # The pipeline's state folder is keyed by its name; naming it for the dlt
-    # version keeps one version's state from being read by another.
-    config = DltAssetGroupConfig(name=f"{name}_{dlt.__version__.replace('.', '_')}", dest_schema="raw", **config_kw)
+    config = DltAssetGroupConfig(name=name, dest_schema="raw", **config_kw)
     runnable = build_dlt_runnables(
         ["items"], source_config, dest_config, config,
         destination_override=dlt.destinations.duckdb(str(warehouse)),
@@ -137,9 +155,21 @@ def test_loaded_table_matches_the_map_only_result(source_db, tmp_path, monkeypat
 
 
 def _map_only(monkeypatch):
-    monkeypatch.setattr(
-        parsing, "_make_select_pushdown_adapter", lambda config, inner: inner
-    )
+    """Leave the narrowing out for the calls made inside the context."""
+    ctx = monkeypatch.context()
+    return _MapOnly(ctx)
+
+
+class _MapOnly:
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def __enter__(self):
+        patch = self.ctx.__enter__()
+        patch.setattr(parsing, "_make_select_pushdown_adapter", lambda config, inner: inner)
+
+    def __exit__(self, *exc):
+        return self.ctx.__exit__(*exc)
 
 
 _CURSOR_KW = dict(
@@ -160,9 +190,8 @@ def _first_error(source_db, tmp_path, name):
 
 def test_cursor_outside_select_columns_fails_as_it_does_today(source_db, tmp_path, monkeypatch):
     """Existing limit, unchanged: the map removes the cursor before the incremental step."""
-    _map_only(monkeypatch)
-    control = _first_error(source_db, tmp_path, "inc_ctl")
-    monkeypatch.undo()
+    with _map_only(monkeypatch):
+        control = _first_error(source_db, tmp_path, "inc_ctl")
     pushed = _first_error(source_db, tmp_path, "inc_push")
     assert "IncrementalCursorPathMissing" in control
     assert "IncrementalCursorPathMissing" in pushed
@@ -184,11 +213,10 @@ def _merge_twice(source_db, tmp_path, name):
 
 def test_key_outside_select_columns_loads_as_it_does_today(tmp_path, monkeypatch):
     """Existing limit, unchanged: no dedup when the key is not selected."""
-    _map_only(monkeypatch)
     (tmp_path / "a").mkdir()
     _make_source(tmp_path / "a" / "s.db")
-    control = _merge_twice(tmp_path / "a" / "s.db", tmp_path / "a", "mrg_ctl")
-    monkeypatch.undo()
+    with _map_only(monkeypatch):
+        control = _merge_twice(tmp_path / "a" / "s.db", tmp_path / "a", "mrg_ctl")
     (tmp_path / "b").mkdir()
     _make_source(tmp_path / "b" / "s.db")
     pushed = _merge_twice(tmp_path / "b" / "s.db", tmp_path / "b", "mrg_push")
@@ -226,12 +254,12 @@ def test_a_query_callback_runs_after_the_narrowing(source_db, tmp_path, statemen
         return query.where(table.c.qty > 10)
 
     config = DltAssetGroupConfig(
-        name="qc_" + dlt.__version__.replace(".", "_"), dest_schema="raw", select_columns={"items": ["name"]},
+        name="qc", dest_schema="raw", select_columns={"items": ["name"]},
         hints={"items": {"primary_key": "id"}}, pipeline_kwargs=REPLACE,
     )
     source = _build(source_db, qcb, config, defer_table_reflect=defer)
     pipe = dlt.pipeline(
-        f"qc{int(defer)}_" + dlt.__version__.replace(".", "_"), destination=dlt.destinations.duckdb(str(tmp_path / "qc.duckdb")),
+        f"qc{int(defer)}", destination=dlt.destinations.duckdb(str(tmp_path / "qc.duckdb")),
         dataset_name="raw",
     )
     pipe.run(source)
@@ -255,7 +283,7 @@ def test_the_two_argument_callback_form_is_composed(source_db, tmp_path):
         pipeline_kwargs=REPLACE,
     )
     source = _build(source_db, qcb, config)
-    dlt.pipeline("qc2_" + dlt.__version__.replace(".", "_"), destination=dlt.destinations.duckdb(str(tmp_path / "q2.duckdb")),
+    dlt.pipeline("qc2", destination=dlt.destinations.duckdb(str(tmp_path / "q2.duckdb")),
                  dataset_name="raw").run(source)
     assert calls == ["items"]
 
@@ -267,7 +295,7 @@ def test_deferred_and_eager_reflection_both_narrow(source_db, tmp_path, statemen
         pipeline_kwargs=REPLACE,
     )
     source = _build(source_db, None, config, defer_table_reflect=defer)
-    dlt.pipeline(f"df{int(defer)}_" + dlt.__version__.replace(".", "_"), destination=dlt.destinations.duckdb(str(tmp_path / "d.duckdb")),
+    dlt.pipeline(f"df{int(defer)}", destination=dlt.destinations.duckdb(str(tmp_path / "d.duckdb")),
                  dataset_name="raw").run(source)
     selects = _item_selects(statements)
     assert selects and all(_select_list(s) == {"name"} for s in selects)
