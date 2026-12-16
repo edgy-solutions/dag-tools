@@ -10,6 +10,30 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Summary
+
+- **Signatures:** none changed. `DltAssetGroupConfig` gains an optional field `heal` (default `None`).
+- **Exports:** none added or removed.
+- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried.
+- **New optional key:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
+  (both default false).
+
+### Added
+
+- A pipeline's `heal:` block repairs a destination table dropped or emptied outside dlt. dlt skips its table checks
+  when the stored schema hash is unchanged, so a dropped table was not recreated and later loads failed, and an emptied
+  table kept its stored cursor, so only rows after it were loaded again. With `missing_tables: true`, a resource with a
+  missing table (root or nested) is dropped the dlt way (`pipeline_drop`: tables, resource state, stored schema) before
+  the run and reloaded in full. With `empty_tables: true`, so is a resource whose root table is empty and which holds a
+  stored cursor. Only the affected resources are touched. The check runs only when the pipeline has stored state, so a
+  first run needs nothing. If the check itself fails, a warning is logged, nothing is healed and the run goes ahead.
+  Each materialization carries `healed: {table: missing|empty}`. It applies to every source kind, because it runs around
+  the kind's `execute`.
+- **Not verified by anyone** against a real ClickHouse server: the existence check (`get_storage_tables`), the
+  `EXISTS` emptiness probe and the drop were run on DuckDB only.
+
 ## 0.25.2 — 2026-12-14
 
 Cut at `663be88`, the merge of #226. It carries everything merged since `v0.25.1`: #223, #224, #225 and #226.

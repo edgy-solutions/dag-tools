@@ -26,6 +26,7 @@ from dagster import (
     define_asset_job,
 )
 from dagster_dlt.translator import DagsterDltTranslator, DltResourceTranslatorData
+from dag_tools.asset_wrappers.dlt_heal import HealSettings
 from dag_tools.components.datahub_lineage import get_datahub_metadata
 
 
@@ -224,6 +225,15 @@ class DltAssetGroupConfig(BaseModel):
             "        resources:\n"
             "          requests: {cpu: '2000m', memory: '8Gi'}\n"
             "          limits:   {cpu: '4000m', memory: '16Gi'}"
+        ),
+    )
+    heal: Optional[HealSettings] = PydanticField(
+        default=None,
+        description=(
+            "Pipeline-level `heal:` block. With `missing_tables` a resource whose destination table "
+            "was dropped outside dlt is dropped the dlt way before the run and reloaded in full; "
+            "with `empty_tables` the same for an emptied table that holds a stored cursor. "
+            "Unset (the default) checks nothing and queries nothing."
         ),
     )
     ingest_runs: bool = PydanticField(

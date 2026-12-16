@@ -10,6 +10,13 @@ class DltPipelineScheduleSchema(BaseModel):
     timezone: Optional[str] = None
 
 
+class DltPipelineHealSchema(BaseModel):
+    """A pipeline's ``heal:`` block. Absent means no check and no query against the destination."""
+    model_config = ConfigDict(extra="forbid")
+    missing_tables: bool = False
+    empty_tables: bool = False
+
+
 class DltPipelineGroupSchema(BaseModel):
     """Schema for a specific DLT pipeline configuration (e.g. 'fast_refresh')"""
     name: Optional[str] = Field(default=None, description="Name of the pipeline group")
@@ -23,6 +30,7 @@ class DltPipelineGroupSchema(BaseModel):
     limit: int = Field(default=0)
     add_timestamp: bool = Field(default=False)
     schedule: Optional[DltPipelineScheduleSchema] = None
+    heal: Optional[DltPipelineHealSchema] = None
     table_prefix: Optional[str] = Field(
         default=None,
         description="Prefix for raw table names. Read only by a source kind that declares it; a legacy kind refuses it.",

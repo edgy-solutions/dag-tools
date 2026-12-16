@@ -161,6 +161,11 @@ def build_runnables_from_defs(
     # model's own fields means a new component key does not break this.
     allowed = set(DltAssetGroupConfig.model_fields)
     kwargs = {k: v for k, v in attrs.items() if k in allowed}
+    raw_heal = kwargs.pop("heal", None)
+    if raw_heal is not None:
+        from dag_tools.asset_wrappers.dlt_heal import HealSettings
+
+        kwargs["heal"] = HealSettings.model_validate(raw_heal)
     kwargs.setdefault("name", pipeline)
     if limit is not None:
         kwargs["limit"] = limit
