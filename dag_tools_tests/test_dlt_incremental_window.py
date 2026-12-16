@@ -131,11 +131,13 @@ def test_unparseable_version_is_an_error():
 
 
 class FakeClient:
-    def __init__(self, version: str):
-        self.version, self.statements = version, []
+    def __init__(self, version: str, sync: str = "2"):
+        self.version, self.sync, self.statements = version, sync, []
 
     def execute_sql(self, sql: str, *args: Any):
         self.statements.append(sql)
+        if "system.settings" in sql:
+            return [(self.sync,)]
         return [(self.version,)]
 
 
@@ -152,6 +154,36 @@ def test_lightweight_is_refused_on_an_older_server_naming_both_versions():
 @pytest.mark.parametrize("version", ["23.3.1.2823", "23.8.1.2992-lts", "24.3.5.47", "25.1.1.1"])
 def test_lightweight_passes_on_the_minimum_and_newer(version):
     assert require_lightweight_delete(FakeClient(version)) == version
+
+
+@pytest.mark.parametrize("version", ["23.3.1.2823", "24.3.5.47", "24.4.9.1"])
+def test_before_24_5_no_setting_is_read(version):
+    client = FakeClient(version, sync="0")  # would be refused if it were read
+    assert require_lightweight_delete(client) == version
+    assert client.statements == ["SELECT version()"]
+
+
+@pytest.mark.parametrize("version", ["24.5.1.1763", "26.6.1.100"])
+@pytest.mark.parametrize("sync", ["1", "2", "3"])
+def test_from_24_5_a_waiting_setting_is_accepted(version, sync):
+    client = FakeClient(version, sync=sync)
+    assert require_lightweight_delete(client) == version
+    assert len(client.statements) == 2 and "lightweight_deletes_sync" in client.statements[1]
+
+
+def test_a_zero_setting_is_refused_naming_the_setting_and_both_ways_out():
+    with pytest.raises(WindowLoadError) as error:
+        require_lightweight_delete(FakeClient("26.6.1.100", sync="0"))
+    text = str(error.value)
+    assert "lightweight_deletes_sync" in text and "is 0" in text
+    assert "1 or more" in text and "window_delete: mutation" in text
+
+
+def test_the_mutation_sql_is_unchanged():
+    assert window_delete_sql("mutation", True, "t", "c") == (
+        "ALTER TABLE t DELETE WHERE c >= %s SETTINGS mutations_sync = 2"
+    )
+    assert window_delete_sql("lightweight", True, "t", "c") == "DELETE FROM t WHERE c >= %s"
 
 
 # ------------------------------------------------------------- refusals

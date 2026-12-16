@@ -27,6 +27,9 @@ from dag_tools.asset_wrappers.incremental_plan import SECONDS_PER_DAY, plan_wind
 # ClickHouse 23.3 LTS announced lightweight DELETE as generally available:
 # https://clickhouse.com/blog/clickhouse-release-23-03 ("Lightweight Deletes are now GA").
 LIGHTWEIGHT_DELETE_MIN_VERSION: Tuple[int, int] = (23, 3)
+# From 24.5 (ClickHouse PR #62195) a lightweight DELETE waits according to the
+# setting ``lightweight_deletes_sync`` (default 2), which a user profile can lower.
+LIGHTWEIGHT_SYNC_SETTING_VERSION: Tuple[int, int] = (24, 5)
 
 
 class WindowLoadError(RuntimeError):
@@ -61,6 +64,21 @@ def require_lightweight_delete(client: Any) -> str:
             f"window_delete: lightweight needs ClickHouse {minimum} or newer, and this "
             f"server is {version}. Use window_delete: mutation, which works on it."
         )
+    if parse_version(version) >= LIGHTWEIGHT_SYNC_SETTING_VERSION:
+        rows = client.execute_sql(
+            "SELECT value FROM system.settings WHERE name = 'lightweight_deletes_sync'"
+        )
+        value = str(rows[0][0]) if rows else ""
+        if value == "0":
+            raise WindowLoadError(
+                f"window_delete: lightweight would not wait on this server ({version}): "
+                f"the setting lightweight_deletes_sync is {value}, so the DELETE returns "
+                f"before it is done. Set it to 1 or more for this user, or use "
+                f"window_delete: mutation."
+            )
+    # Below 24.5 no settings are read: ClickHouse v24.3.1.2672-lts,
+    # src/Interpreters/InterpreterDeleteQuery.cpp, forces
+    # ``mutations_sync = 2`` ("Lightweight delete is always synchronous").
     return version
 
 
@@ -85,7 +103,7 @@ def window_delete_sql(style: Optional[str], clickhouse: bool, table: str, column
     if not clickhouse:
         return f"DELETE FROM {table} WHERE {column} >= %s"
     if style == "lightweight":
-        # Waits by default (lightweight_deletes_sync).
+        # The wait is checked before the run (``require_lightweight_delete``); no SETTINGS clause.
         return f"DELETE FROM {table} WHERE {column} >= %s"
     return f"ALTER TABLE {table} DELETE WHERE {column} >= %s SETTINGS mutations_sync = 2"
 
