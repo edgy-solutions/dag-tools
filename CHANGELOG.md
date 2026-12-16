@@ -24,8 +24,8 @@ it back are named.
   Tables that already hold such duplicate rows are not cleaned: a full reload repairs them, through the healing
   `missing_tables` path or by dropping the table by hand. The check runs once, where the pipeline settings are built,
   so the component, the Restate sync components, the dev loader and `dagtools dlt run` all meet it, for every source
-  kind including MSSQL change tracking. A `modification_date` cursor, which belongs to the file lister and not to the
-  rows, is not counted. No signature or export changed, and no default changed for a complete configuration. Not
+  kind including MSSQL change tracking. A `modification_date` cursor is checked like any other, except on file sources,
+  where the file lister owns it and it is skipped; that is decided where the source kind is known. No signature or export changed, and no default changed for a complete configuration. Not
   verified by anyone against a real Oracle, MSSQL or Snowflake server.
 - **`select_columns` now narrows the source SELECT for SQL source kinds.** Before, every column was read and moved
   and the map after extraction dropped the unwanted ones. A query adapter now limits the SELECT list to exactly the

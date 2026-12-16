@@ -162,8 +162,6 @@ def _cursor_column(hint: Mapping[str, Any]) -> Optional[str]:
 
     ``incremental`` is a dict or a ``dlt.sources.incremental``; its cursor path
     may be dotted or a JSON path, whose first segment is the row's column.
-    A ``modification_date`` cursor belongs to the file lister, not to the rows
-    the column map sees, so it is not a column to keep.
     """
     inc = hint.get("incremental")
     path = inc.get("cursor_path") if isinstance(inc, Mapping) else getattr(inc, "cursor_path", None)
@@ -171,9 +169,44 @@ def _cursor_column(hint: Mapping[str, Any]) -> Optional[str]:
         return None
     path = path[2:] if path.startswith("$.") else path.lstrip("$")
     column = re.split(r"[.\[]", path, maxsplit=1)[0].strip("'\"")
-    if not column or column == "modification_date":
-        return None
-    return column
+    return column or None
+
+
+def _refuse_select_columns_without_keys(
+    config: "DltAssetGroupConfig", *, lister_cursor_is_a_row_column: bool
+) -> None:
+    """Raise if a table's ``select_columns`` leaves out its key, merge key or cursor.
+
+    A ``modification_date`` cursor on a file source is read by the file lister,
+    not from the rows the column map sees, so it is only a column to keep when
+    ``lister_cursor_is_a_row_column`` is true (every other source kind).
+    """
+    problems: List[str] = []
+    for table, selected in config.select_columns.items():
+        if not selected:
+            continue
+        hint = config.hints.get(table) or {}
+        needed: Dict[str, str] = {}
+        for column in _names(hint.get("primary_key")):
+            needed.setdefault(column, "primary key")
+        for column in _names(hint.get("merge_key")):
+            needed.setdefault(column, "merge key")
+        cursor = _cursor_column(hint)
+        if cursor and (lister_cursor_is_a_row_column or cursor != "modification_date"):
+            needed.setdefault(cursor, "incremental cursor")
+        missing = [(c, role) for c, role in needed.items() if c not in selected]
+        if missing:
+            problems.append(
+                f"table '{table}': add {[c for c, _ in missing]} to its select_columns "
+                f"({', '.join(f'{c} is its {role}' for c, role in missing)})"
+            )
+    if problems:
+        raise ValueError(
+            f"pipeline '{config.name or '<unnamed>'}': select_columns leaves out "
+            f"columns the load needs. The column map runs before the incremental "
+            f"step and the merge, so without them the run fails or merges every "
+            f"row on a null key. " + "; ".join(problems) + "."
+        )
 
 
 class DltAssetGroupConfig(BaseModel):
@@ -326,33 +359,13 @@ class DltAssetGroupConfig(BaseModel):
         component, the dev loader and the runners build this model from a
         config that already carries ``table_config`` as hints, so this is the
         one place all of them meet and the run never starts.
+
+        The model cannot see the source kind, so a ``modification_date``
+        cursor, which a file source's lister owns, is left to
+        :func:`dag_tools.asset_wrappers.dlt_assets_parsing._refuse_lister_cursor_outside_select_columns`, which every load
+        path calls once the kind is known.
         """
-        problems: List[str] = []
-        for table, selected in self.select_columns.items():
-            if not selected:
-                continue
-            hint = self.hints.get(table) or {}
-            needed: Dict[str, str] = {}
-            for column in _names(hint.get("primary_key")):
-                needed.setdefault(column, "primary key")
-            for column in _names(hint.get("merge_key")):
-                needed.setdefault(column, "merge key")
-            cursor = _cursor_column(hint)
-            if cursor:
-                needed.setdefault(cursor, "incremental cursor")
-            missing = [(c, role) for c, role in needed.items() if c not in selected]
-            if missing:
-                problems.append(
-                    f"table '{table}': add {[c for c, _ in missing]} to its select_columns "
-                    f"({', '.join(f'{c} is its {role}' for c, role in missing)})"
-                )
-        if problems:
-            raise ValueError(
-                f"pipeline '{self.name or '<unnamed>'}': select_columns leaves out "
-                f"columns the load needs. The column map runs before the incremental "
-                f"step and the merge, so without them the run fails or merges every "
-                f"row on a null key. " + "; ".join(problems) + "."
-            )
+        _refuse_select_columns_without_keys(self, lister_cursor_is_a_row_column=False)
         return self
 
     def effective_op_tags(self) -> Dict[str, Any]:

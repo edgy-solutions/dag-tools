@@ -412,3 +412,73 @@ def test_a_non_sql_kind_keeps_only_the_map(tmp_path, monkeypatch):
     )
     rows = list(source.resources["items"])
     assert rows and all(set(r) == {"name"} for r in rows)
+
+
+def test_a_sql_cursor_named_modification_date_is_checked_like_any_other(tmp_path, monkeypatch):
+    from dag_tools.dlt_dev import build_runnables_from_defs
+    from dag_tools_tests._dlt_component_helpers import load_component
+
+    # The config alone cannot see the source kind and lets it pass...
+    DltAssetGroupConfig(
+        name="p", select_columns={"widgets": ["id"]},
+        hints={"widgets": {"primary_key": "id",
+                           "incremental": {"cursor_path": "modification_date"}}},
+    )
+    # ...so each load path decides once the kind is known.
+    with pytest.raises(Exception) as exc:
+        load_component(
+            tmp_path, monkeypatch,
+            pipelines={"p": {
+                "sources": ["widgets"],
+                "table_config": {"widgets": {"primary_key": "id", "cursor": "modification_date"}},
+                "select_columns": {"widgets": ["id"]},
+            }},
+        )
+    msg = str(exc.value) + repr(exc.value.__cause__)
+    assert "table 'widgets'" in msg and "['modification_date']" in msg
+
+    path = tmp_path / "defs.yaml"
+    path.write_text(
+        "type: dag_tools.DltPipelineComponent\n"
+        "attributes:\n"
+        "  source_config: {drivername: sqlite, credentials: 'sqlite:///x.db',"
+        " database: main, schema: main}\n"
+        "  dest_config: {credentials: 'duckdb:///y.duckdb'}\n"
+        "  pipelines:\n"
+        "    one:\n"
+        "      sources: [items]\n"
+        "      table_config: {items: {primary_key: id, cursor: modification_date}}\n"
+        "      select_columns: {items: [id]}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc:
+        build_runnables_from_defs(str(path))
+    assert "table 'items'" in str(exc.value) and "['modification_date']" in str(exc.value)
+
+
+def test_a_file_source_skips_the_listers_modification_date_cursor(tmp_path, monkeypatch):
+    def fake_filesystem(**kw):
+        return dlt.resource([{"id": 1, "name": "a"}], name="files")
+
+    @dlt.transformer
+    def passthrough(item):
+        yield item
+
+    monkeypatch.setattr(parsing, "filesystem", fake_filesystem)
+    monkeypatch.setattr(parsing, "read_parquet", lambda: passthrough)
+    lake = (tmp_path / "lake").as_uri()
+    config = DltAssetGroupConfig(
+        name="fs", dest_schema="raw", select_columns={"items": ["id", "name"]},
+        hints={"items": {"primary_key": "id",
+                         "incremental": {"cursor_path": "modification_date"}}},
+    )
+    runnable = build_dlt_runnables(
+        ["items"],
+        {"drivername": "filesystem", "bucket_url": lake, "database": "main", "schema": "main",
+         "destination": {"bucket_url": lake}},
+        {"type": "duckdb", "drivername": "duckdb", "credentials": str(tmp_path / "w.duckdb"),
+         "database": "warehouse", "schema": "raw"},
+        config,
+        destination_override=dlt.destinations.duckdb(str(tmp_path / "w.duckdb")),
+    )[0]
+    assert "items" in runnable.source.resources
