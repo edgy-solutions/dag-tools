@@ -64,6 +64,19 @@ class Env:
         finally:
             con.close()
 
+    def state_snapshot(self):
+        """The stored per-resource incremental state, read from the pipeline's local files."""
+        import json
+
+        out = {}
+        for f in sorted((self.tmp_path / "dlt_home").rglob("state.json")):
+            sources = json.loads(f.read_text()).get("sources", {})
+            out[f.parent.name] = {
+                schema: {r: v.get("incremental") for r, v in body.get("resources", {}).items()}
+                for schema, body in sources.items()
+            }
+        return out
+
     def ids(self, table):
         return sorted(r[0] for r in self.sql(f"select id from raw.{table}"))
 
@@ -447,3 +460,48 @@ def test_an_opt_out_with_no_pipeline_heal_block_is_refused_at_load(tmp_path, mon
     with pytest.raises(Exception) as failure:
         Env(tmp_path, monkeypatch, table_config=table_config)
     assert "would do nothing" in "".join(traceback.format_exception(failure.value))
+
+
+def _sync_boom(self, *a, **k):
+    raise ConnectionError("state restore refused")
+
+
+@pytest.mark.parametrize("disposition", DISPOSITIONS)
+def test_a_failed_state_restore_fails_the_run_before_any_load(
+    tmp_path, monkeypatch, spies, disposition
+):
+    import dlt
+
+    env = Env(
+        tmp_path, monkeypatch, disposition=disposition,
+        heal={"missing_tables": True, "empty_tables": True},
+    )
+    env.settle()
+    before = env.sql("select id, name from raw.widgets order by id")
+    state_before = env.state_snapshot()
+    assert state_before and any(state_before.values())
+    env.source_write("INSERT INTO widgets VALUES (3, 'c')")
+    monkeypatch.setattr(dlt.Pipeline, "sync_destination", _sync_boom)
+    result = env.run()
+    assert not result.success
+    text = _failure_text(result)
+    for expected in ("restoring the pipeline state", "state restore refused", "healing is on",
+                     "table_config.<table>.heal: false"):
+        assert expected in text
+    assert spies["drop"] == []
+    assert env.sql("select id, name from raw.widgets order by id") == before
+    assert env.state_snapshot() == state_before
+
+
+@pytest.mark.parametrize("disposition", DISPOSITIONS)
+def test_control_with_healing_off_a_failing_state_restore_is_not_heal_s_failure(
+    tmp_path, monkeypatch, disposition
+):
+    import dlt
+
+    env = Env(tmp_path, monkeypatch, disposition=disposition)
+    env.settle()
+    env.source_write("INSERT INTO widgets VALUES (3, 'c')")
+    monkeypatch.setattr(dlt.Pipeline, "sync_destination", _sync_boom)
+    result = env.run()
+    assert "healing is on" not in _failure_text(result)

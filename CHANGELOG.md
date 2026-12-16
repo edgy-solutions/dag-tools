@@ -14,7 +14,7 @@ it back are named.
 
 ### Summary
 
-- **Signatures:** none changed. `DltAssetGroupConfig` gains an optional field `heal` (default `None`).
+- **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
 - **Exports:** none added or removed.
 - **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried.
 - **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`

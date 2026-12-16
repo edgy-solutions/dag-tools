@@ -1,6 +1,8 @@
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
+from dag_tools.asset_wrappers.dlt_heal import HealSettings
+
 
 class DltPipelineScheduleSchema(BaseModel):
     """A pipeline's ``schedule:`` block. Created STOPPED unless ``enabled``."""
@@ -8,13 +10,6 @@ class DltPipelineScheduleSchema(BaseModel):
     cron: str
     enabled: bool = False
     timezone: Optional[str] = None
-
-
-class DltPipelineHealSchema(BaseModel):
-    """A pipeline's ``heal:`` block. Absent means no check and no query against the destination."""
-    model_config = ConfigDict(extra="forbid")
-    missing_tables: bool = False
-    empty_tables: bool = False
 
 
 class DltPipelineGroupSchema(BaseModel):
@@ -30,7 +25,7 @@ class DltPipelineGroupSchema(BaseModel):
     limit: int = Field(default=0)
     add_timestamp: bool = Field(default=False)
     schedule: Optional[DltPipelineScheduleSchema] = None
-    heal: Optional[DltPipelineHealSchema] = None
+    heal: Optional[HealSettings] = None
     table_prefix: Optional[str] = Field(
         default=None,
         description="Prefix for raw table names. Read only by a source kind that declares it; a legacy kind refuses it.",
