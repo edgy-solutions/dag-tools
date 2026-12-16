@@ -247,3 +247,16 @@ def test_the_dev_loader_carries_the_block_to_the_runnable(tmp_path, monkeypatch)
     runnables = build_runnables_from_defs(str(path), pipeline="one")
     heal = runnables[0].config.heal
     assert (heal.missing_tables, heal.empty_tables) == (True, False)
+
+
+def test_healing_keeps_the_other_fields_of_a_materialization():
+    from dagster import DataVersion, MaterializeResult
+
+    event = MaterializeResult(
+        asset_key=dg.AssetKey("widgets"), metadata={"rows": 3},
+        data_version=DataVersion("v1"), tags={"k": "v"},
+    )
+    (out,) = dlt_assets_parsing._with_healed(iter([event]), {"widgets": "missing"})
+    assert out.data_version == DataVersion("v1") and out.tags == {"k": "v"}
+    assert out.asset_key == event.asset_key
+    assert set(out.metadata) == {"rows", "healed"}

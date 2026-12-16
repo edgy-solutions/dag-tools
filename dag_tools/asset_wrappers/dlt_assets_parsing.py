@@ -570,10 +570,8 @@ def _with_healed(events: Any, healed: Dict[str, str]) -> Any:
     """Add ``healed: {table: reason}`` to each materialization's metadata when something was healed."""
     for event in events:
         if healed and isinstance(event, MaterializeResult):
-            yield MaterializeResult(
-                asset_key=event.asset_key,
-                metadata={**(event.metadata or {}), "healed": dict(healed)},
-            )
+            # _replace keeps every other field (data_version, check_results, tags).
+            yield event._replace(metadata={**(event.metadata or {}), "healed": dict(healed)})
         else:
             yield event
 
