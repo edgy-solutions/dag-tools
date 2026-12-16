@@ -518,6 +518,7 @@ def instantiate_assets(
     # When ``config.name`` is set this expression is exactly what it was, which
     # is what confines the change to the None case (AGENTS.md §6).
     op_name = config.name or database.replace(".", "_")
+    build_time_schema = source.schema.clone()
 
     @dlt_assets_with_io_managers(
         dlt_source=source.parallelize(),
@@ -530,6 +531,7 @@ def instantiate_assets(
         extra_deps=extra_deps,
     )
     def dlt_asset(context: AssetExecutionContext, dlt: DagsterDltResource, config: DltAssetConfig):
+        restore_source_schema(source, build_time_schema)
         yield from run_kind.execute(
             context, dlt,
             base=base, pipeline=dlt_pipeline, config=group_config,
@@ -537,6 +539,20 @@ def instantiate_assets(
         )
 
     return dlt_asset
+
+
+def restore_source_schema(source: DltSource, build_time_schema: Any) -> None:
+    """Give the shared source a fresh copy of its build-time schema before a run.
+
+    The source is built once, when definitions load, and every run in the process
+    reuses it. dlt's extract step replaces ``source.schema`` with a clone of the
+    pipeline's schema and leaves it there. dagster-dlt 0.29 drops the pipeline's
+    local state before each run, so on the second run dlt merged the first run's
+    leftover schema into a fresh one and failed with ``KeyError: 'name'``. A subset
+    run clones the shared source, so it copied the leftover schema too.
+    Restoring the build-time schema makes every run start as the first one did.
+    """
+    source.schema = build_time_schema.clone()
 
 
 @dataclass
