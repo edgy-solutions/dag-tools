@@ -15,6 +15,7 @@ behaviour it stands in for.
 """
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,10 @@ _ARTIFACTS_BY_COMMAND = {
 }
 
 _MANIFEST = {"metadata": {"adapter_type": "postgres"}, "nodes": {}}
+
+
+#: Commands the fake reports as failed; a test fills it with monkeypatch.
+_FAILING_COMMANDS: set = set()
 
 
 class _FakeInvocation:
@@ -65,6 +70,9 @@ class _FakeInvocation:
     def manifest(self):
         return _MANIFEST
 
+    def is_successful(self):
+        return self._args[0] not in _FAILING_COMMANDS
+
 
 class _FakeDbt:
     """Stands in for DbtCliResource, borrowing its real target-path logic."""
@@ -83,6 +91,7 @@ class _FakeDbt:
             )
         invocation = _FakeInvocation(Path(target_path), list(args))
         invocation.context = context
+        invocation.kwargs = kwargs
         self.invocations.append(invocation)
         return invocation
 
@@ -218,13 +227,21 @@ def test_run_results_from_build_survive_docs_generate(tmp_path, monkeypatch):
 
 
 def _recipe_for(datahub_config, tmp_path, monkeypatch):
-    """Run just the publish step and return the recipe it wrote."""
+    """Run just the publish step and return its recipe as the CLI reads it.
+
+    The token is named in the recipe by a variable the CLI's environment carries; DataHub's own
+    loader resolves it here, as `datahub ingest -c` does.
+    """
     import yaml
+    from datahub.configuration.config_loader import resolve_env_variables
 
     from dag_tools.components.dbt_project import component as component_module
 
+    seen = {}
+
     class _FakePopen:
-        def __init__(self, cmd, cwd=None, **kwargs):
+        def __init__(self, cmd, cwd=None, env=None, **kwargs):
+            seen["env"] = dict(env or {})
             self.returncode = 0
 
         def communicate(self):
@@ -235,7 +252,8 @@ def _recipe_for(datahub_config, tmp_path, monkeypatch):
     comp = _component()
     comp.datahub_config = datahub_config
     comp._publish_to_datahub(tmp_path, dg.build_asset_context(), "postgres")
-    return yaml.safe_load((tmp_path / "recipe.yaml").read_text())
+    recipe = yaml.safe_load((tmp_path / "recipe.yaml").read_text())
+    return resolve_env_variables(recipe, environ=seen["env"])
 
 
 def test_recipe_carries_the_datahub_token_from_the_environment(tmp_path, monkeypatch):
@@ -297,3 +315,65 @@ def test_docs_generate_is_not_given_a_context(tmp_path, monkeypatch):
     assert build and build[0].context is not None, (
         "the build invocation must keep its context or subsetted runs break"
     )
+
+
+# ---------------------------------------------------------------------------
+# A failed freshness check
+# ---------------------------------------------------------------------------
+#
+# `dbt source snapshot-freshness` exits 1 when a source is past its
+# `error_after`, and dagster-dbt raises on that unless told not to. The
+# default keeps that: a stale source blocks the build. `freshness_raise_on_error:
+# false` lets the build run and logs a warning.
+
+
+def _freshness_run(tmp_path, monkeypatch, raise_on_error=None, freshness_fails=False):
+    from dag_tools.components.dbt_project import component as component_module
+
+    class _FakePopen:
+        def __init__(self, cmd, cwd=None, **kwargs):
+            self.returncode = 0
+
+        def communicate(self):
+            return (b"", None)
+
+    monkeypatch.setattr(component_module, "Popen", _FakePopen)
+    monkeypatch.setattr(
+        sys.modules[__name__], "_FAILING_COMMANDS", {"source"} if freshness_fails else set()
+    )
+    dbt = _FakeDbt(tmp_path)
+    comp = _component()
+    if raise_on_error is not None:
+        comp.freshness_raise_on_error = raise_on_error
+    context = dg.build_asset_context()
+    warnings = []
+    monkeypatch.setattr(context.log, "warning", lambda message, *a, **k: warnings.append(message))
+    list(comp.execute(context, dbt))
+    return dbt.invocations, warnings
+
+
+def test_by_default_a_failed_freshness_check_fails_the_run(tmp_path, monkeypatch):
+    invocations, _ = _freshness_run(tmp_path, monkeypatch)
+    freshness = invocations[0]
+    assert freshness._args[:2] == ["source", "snapshot-freshness"]
+    assert freshness.kwargs["raise_on_error"] is True
+
+
+def test_the_component_field_defaults_to_raising():
+    from dag_tools.components.dbt_project.component import CustomDbtProjectComponent
+
+    assert CustomDbtProjectComponent.freshness_raise_on_error is True
+
+
+def test_opted_out_a_failed_freshness_check_warns_and_the_build_runs(tmp_path, monkeypatch):
+    invocations, warnings = _freshness_run(
+        tmp_path, monkeypatch, raise_on_error=False, freshness_fails=True
+    )
+    assert invocations[0].kwargs["raise_on_error"] is False
+    assert [i._args[0] for i in invocations] == ["source", "build", "docs"]
+    assert len(warnings) == 1 and "freshness_raise_on_error" in warnings[0]
+
+
+def test_opted_out_a_passing_freshness_check_warns_nothing(tmp_path, monkeypatch):
+    _, warnings = _freshness_run(tmp_path, monkeypatch, raise_on_error=False)
+    assert warnings == []
