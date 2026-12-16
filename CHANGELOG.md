@@ -14,6 +14,19 @@ it back are named.
 
 ### Changed
 
+- **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
+  at load.** The error names the pipeline, every table affected and the exact columns to add to its `select_columns`.
+  The key or cursor may come from `table_config` or from `hints` (a string or a list; a dotted or JSON cursor path
+  counts by its top-level column). Before, a cursor left out failed at the first run with
+  `IncrementalCursorPathMissing`, and a merge key left out loaded every row with a null key, so the table collapsed
+  to one row and each later run added a duplicate. Who is affected: pipelines whose `select_columns` omits one of
+  those columns; they fail at load until the columns are added. Pipelines with a complete `select_columns`, and tables without one, load exactly as before.
+  Tables that already hold such duplicate rows are not cleaned: a full reload repairs them, through the healing
+  `missing_tables` path or by dropping the table by hand. The check runs once, where the pipeline settings are built,
+  so the component, the Restate sync components, the dev loader and `dagtools dlt run` all meet it, for every source
+  kind including MSSQL change tracking. A `modification_date` cursor, which belongs to the file lister and not to the
+  rows, is not counted. No signature or export changed, and no default changed for a complete configuration. Not
+  verified by anyone against a real Oracle, MSSQL or Snowflake server.
 - **`select_columns` now narrows the source SELECT for SQL source kinds.** Before, every column was read and moved
   and the map after extraction dropped the unwanted ones. A query adapter now limits the SELECT list to exactly the
   `select_columns` of that table; the reflected table is left whole, so the schema dlt builds and the loaded rows are
@@ -21,10 +34,8 @@ it back are named.
   may filter on a column that is not selected. A name in `select_columns` the table lacks is ignored, as before; if
   none exist the query stays whole. No signature, export or default changed.
   Known limits: tables an MSSQL source loads through change tracking use their own generators that never see a query
-  adapter, so they stay on the map alone; non-SQL source kinds are untouched. Two existing behaviours are not altered:
-  a table whose incremental cursor is not in `select_columns` fails on its first run with `IncrementalCursorPathMissing`
-  (the map removes the cursor before the incremental step), and a merge whose key is not in `select_columns` does not
-  deduplicate. Tested on SQLite and DuckDB only. Not verified by anyone against a real Oracle, MSSQL or Snowflake
+  adapter, so they stay on the map alone; non-SQL source kinds are untouched. Tested on SQLite and DuckDB only. Not
+  verified by anyone against a real Oracle, MSSQL or Snowflake
   server.
 
 - **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
