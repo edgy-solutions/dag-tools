@@ -10,6 +10,26 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Changed
+
+- **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
+  to its vendor unless told not to. From a site's network that call leaves the site, and where outbound TLS is
+  intercepted it fails and retries for several seconds after every ingestion. The CLI's environment now sets
+  `DATAHUB_TELEMETRY_ENABLED=false` unless that variable is already set, so an operator who wants telemetry sets
+  it to `true`. **A default changed**: before, telemetry was on unless the process's environment turned it off.
+  No signature or export changed. This process's own environment is not changed.
+
+### Fixed
+
+- **The DataHub token is no longer written into the recipe file.** The publish step writes `recipe.yaml` into the
+  dbt target directory, and the sink's token used to be in it in plain text. The recipe now holds
+  `${DAG_TOOLS_DATAHUB_SINK_TOKEN}`. The token goes only into the CLI's environment, and the CLI expands it when it
+  reads the recipe. DataHub's loader also registers a value it expands this way for masking in its own output
+  (read from DataHub's code; not checked against a live CLI). No signature, export or default changed. The token
+  is resolved as before: `datahub_config.token`, the connection, then `DATAHUB_TOKEN`.
+
 ## 0.25.2 — 2026-12-14
 
 Cut at `663be88`, the merge of #226. It carries everything merged since `v0.25.1`: #223, #224, #225 and #226.

@@ -26,6 +26,26 @@ _BY_HAND = (
     "{field} names another component; it is read when Dagster loads the code location. "
     "Write the variables in profile_env for a hand-built component"
 )
+
+#: The variable that carries DataHub's token to `datahub ingest`. The recipe names it and the
+#: CLI expands it, so the token is never written into the recipe file on disk.
+_DATAHUB_TOKEN_VARIABLE = "DAG_TOOLS_DATAHUB_SINK_TOKEN"
+
+
+def _datahub_cli_environment(token: Optional[str]) -> Dict[str, str]:
+    """The environment `datahub ingest` runs in: this process's, plus the token and no telemetry.
+
+    The CLI reports usage to its vendor unless told not to. A pipeline should not call out from
+    its site's network, and where outbound TLS is intercepted the call only retries and fails.
+    An operator who wants it sets DATAHUB_TELEMETRY_ENABLED themselves; that value is kept.
+    """
+    env = {**os.environ}
+    env.setdefault("DATAHUB_TELEMETRY_ENABLED", "false")
+    if token:
+        env[_DATAHUB_TOKEN_VARIABLE] = token
+    return env
+
+
 @dataclass
 class CustomDbtProjectComponent(DbtProjectComponent):
     """A custom DbtProjectComponent that executes Datahub lineage ingestion
@@ -370,7 +390,8 @@ class CustomDbtProjectComponent(DbtProjectComponent):
 
             sink_config: Dict[str, Any] = {'server': datahub_url}
             if token:
-                sink_config['token'] = token
+                # A reference, not the token: the CLI expands it from its environment.
+                sink_config['token'] = "${" + _DATAHUB_TOKEN_VARIABLE + "}"
 
             recipe = {
                 'source': {
@@ -397,7 +418,9 @@ class CustomDbtProjectComponent(DbtProjectComponent):
 
             cmd = [shutil.which("datahub") or "datahub", 'ingest', '-c', str(recipe_path)]
             
-            process = Popen(cmd, cwd=run_dir, env={ **os.environ }, stdout=PIPE, stderr=STDOUT)
+            process = Popen(
+                cmd, cwd=run_dir, env=_datahub_cli_environment(token), stdout=PIPE, stderr=STDOUT
+            )
             output, _ = process.communicate()
             
             if output:

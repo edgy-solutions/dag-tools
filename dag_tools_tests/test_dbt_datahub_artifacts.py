@@ -218,13 +218,21 @@ def test_run_results_from_build_survive_docs_generate(tmp_path, monkeypatch):
 
 
 def _recipe_for(datahub_config, tmp_path, monkeypatch):
-    """Run just the publish step and return the recipe it wrote."""
+    """Run just the publish step and return its recipe as the CLI reads it.
+
+    The token is named in the recipe by a variable the CLI's environment carries; DataHub's own
+    loader resolves it here, as `datahub ingest -c` does.
+    """
     import yaml
+    from datahub.configuration.config_loader import resolve_env_variables
 
     from dag_tools.components.dbt_project import component as component_module
 
+    seen = {}
+
     class _FakePopen:
-        def __init__(self, cmd, cwd=None, **kwargs):
+        def __init__(self, cmd, cwd=None, env=None, **kwargs):
+            seen["env"] = dict(env or {})
             self.returncode = 0
 
         def communicate(self):
@@ -235,7 +243,8 @@ def _recipe_for(datahub_config, tmp_path, monkeypatch):
     comp = _component()
     comp.datahub_config = datahub_config
     comp._publish_to_datahub(tmp_path, dg.build_asset_context(), "postgres")
-    return yaml.safe_load((tmp_path / "recipe.yaml").read_text())
+    recipe = yaml.safe_load((tmp_path / "recipe.yaml").read_text())
+    return resolve_env_variables(recipe, environ=seen["env"])
 
 
 def test_recipe_carries_the_datahub_token_from_the_environment(tmp_path, monkeypatch):
