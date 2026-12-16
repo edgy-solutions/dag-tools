@@ -1,0 +1,312 @@
+"""Run-time half of the incremental settings: cap, look-back and window replace.
+
+``incremental_plan`` holds the cursor arithmetic. This module applies it to a
+dlt pipeline and has no Dagster import, so the asset and the dev loop share it.
+
+* ``cursor_cap`` and ``load: window`` edit the resource's stored incremental
+  state BEFORE the run (:func:`prepare_run`). The run then reads from the
+  edited value and persists whatever it ends with, the same way it persists
+  any cursor.
+* ``lookback_days`` sets dlt's ``lag`` once the cursor column's type is known
+  (:func:`lookback_adapter`), because dlt counts ``lag`` in seconds for a
+  datetime and in days for a date.
+* ``load: window`` deletes the destination rows of the window between the
+  normalize and load steps (:func:`window_run`), so the window is missing for
+  the length of the load step only.
+"""
+from __future__ import annotations
+
+import re
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+
+from dag_tools.asset_wrappers.incremental_plan import SECONDS_PER_DAY, plan_window
+
+# ClickHouse 23.3 LTS announced lightweight DELETE as generally available:
+# https://clickhouse.com/blog/clickhouse-release-23-03 ("Lightweight Deletes are now GA").
+LIGHTWEIGHT_DELETE_MIN_VERSION: Tuple[int, int] = (23, 3)
+
+
+class WindowLoadError(RuntimeError):
+    """A window setting that cannot be honoured; the message names the setting."""
+
+
+def parse_version(text: str) -> Tuple[int, ...]:
+    """Numeric parts of a server version string.
+
+    ``24.3.5.47`` -> ``(24, 3, 5, 47)``; ``23.8.1.2992-lts`` -> ``(23, 8, 1, 2992)``.
+    """
+    match = re.search(r"\d+(?:\.\d+)*", str(text))
+    if match is None:
+        raise WindowLoadError(f"cannot read a server version from {text!r}")
+    return tuple(int(part) for part in match.group(0).split("."))
+
+
+def server_version(client: Any) -> str:
+    rows = client.execute_sql("SELECT version()")
+    return str(rows[0][0])
+
+
+def require_lightweight_delete(client: Any) -> str:
+    """Refuse ``window_delete: lightweight`` on a server older than the minimum.
+
+    Never falls back to a mutation: the operator chose the style.
+    """
+    version = server_version(client)
+    minimum = ".".join(str(n) for n in LIGHTWEIGHT_DELETE_MIN_VERSION)
+    if parse_version(version) < LIGHTWEIGHT_DELETE_MIN_VERSION:
+        raise WindowLoadError(
+            f"window_delete: lightweight needs ClickHouse {minimum} or newer, and this "
+            f"server is {version}. Use window_delete: mutation, which works on it."
+        )
+    return version
+
+
+def refuse_window_delete_elsewhere(settings: Dict[str, Any], dest_driver: str) -> None:
+    """``window_delete`` names a ClickHouse statement; any other destination is refused at load."""
+    if str(dest_driver).lower() == "clickhouse":
+        return
+    for table, spec in settings.items():
+        if spec.window_delete:
+            raise ValueError(
+                f"table_config for '{table}': window_delete: {spec.window_delete} applies "
+                f"to a ClickHouse destination only, and this one is {dest_driver!r}, "
+                f"which uses a plain DELETE. Drop window_delete."
+            )
+
+
+def window_delete_sql(style: Optional[str], clickhouse: bool, table: str, column: str) -> str:
+    """The statement for one window. ``table`` and ``column`` arrive already quoted.
+
+    The window start is a bound parameter (``%s``); nothing is interpolated.
+    """
+    if not clickhouse:
+        return f"DELETE FROM {table} WHERE {column} >= %s"
+    if style == "lightweight":
+        # Waits by default (lightweight_deletes_sync).
+        return f"DELETE FROM {table} WHERE {column} >= %s"
+    return f"ALTER TABLE {table} DELETE WHERE {column} >= %s SETTINGS mutations_sync = 2"
+
+
+@dataclass
+class WindowTarget:
+    """One table whose window is replaced in this run."""
+
+    table: str          # source table name, as written in table_config
+    cursor: str
+    window_start: Any
+    style: Optional[str]
+
+
+def _is_clickhouse(pipeline: Any) -> bool:
+    dest = getattr(pipeline, "destination", None)
+    return "clickhouse" in str(getattr(dest, "destination_type", "") or "")
+
+
+def _stored_cursor(state: Dict[str, Any], source_name: str, resource: str, cursor: str) -> Optional[Dict[str, Any]]:
+    return (
+        state.get("sources", {}).get(source_name, {}).get("resources", {})
+        .get(resource, {}).get("incremental", {}).get(cursor)
+    )
+
+
+def prepare_run(
+    pipeline: Any,
+    source: Any,
+    settings: Dict[str, Any],
+    names: Optional[Iterable[str]] = None,
+    now: Optional[datetime] = None,
+) -> List[WindowTarget]:
+    """Clamp stored cursors (``cursor_cap``) and plan the windows (``load: window``).
+
+    ``settings`` maps a table to an object with ``cursor``, ``lookback_days``,
+    ``cursor_cap`` and ``load``. A clamped value keeps the stored type and
+    timezone, and its boundary hashes are cleared, because the rows at the old
+    boundary are no longer the boundary.
+    """
+    now = now or datetime.now(timezone.utc)
+    wanted = [
+        n for n in (names if names is not None else settings)
+        if n in settings and n in source.resources
+        and (settings[n].cursor_cap or settings[n].load == "window")
+    ]
+    if not wanted:
+        return []
+    if pipeline.config.restore_from_destination and not pipeline.dev_mode:
+        # Restore first, or a fresh worker edits an empty state.
+        pipeline.sync_destination()
+    state = pipeline.state
+    plans: Dict[str, Any] = {}
+    for name in wanted:
+        spec = settings[name]
+        entry = _stored_cursor(state, source.name, name, spec.cursor)
+        stored = entry.get("last_value") if entry else None
+        if stored is None:
+            continue
+        try:
+            plans[name] = plan_window(
+                stored, now, spec.lookback_days, bool(spec.cursor_cap)
+            )
+        except TypeError as error:
+            raise WindowLoadError(
+                f"table {name!r}, cursor {spec.cursor!r}: {error}"
+            ) from error
+    clamps = {n: p for n, p in plans.items() if p.was_clamped}
+    if clamps:
+        with pipeline.managed_state() as managed:
+            for name, plan in clamps.items():
+                entry = _stored_cursor(managed, source.name, name, settings[name].cursor)
+                entry["last_value"] = plan.clamped
+                entry["unique_hashes"] = []
+    targets = [
+        WindowTarget(n, settings[n].cursor, plans[n].window_start, settings[n].window_delete)
+        for n in wanted if n in plans and settings[n].load == "window"
+    ]
+    if any(t.style == "lightweight" for t in targets) and _is_clickhouse(pipeline):
+        with pipeline.sql_client() as client:
+            require_lightweight_delete(client)
+    return targets
+
+
+def _delete_window(pipeline: Any, source: Any, targets: List[WindowTarget]) -> None:
+    clickhouse = _is_clickhouse(pipeline)
+    naming = pipeline.default_schema.naming
+    with pipeline.destination_client() as dest, pipeline.sql_client() as client:
+        for target in targets:
+            resource = source.resources[target.table]
+            table = naming.normalize_table_identifier(
+                resource.table_name if isinstance(resource.table_name, str) else target.table
+            )
+            if not dest.get_storage_table(table)[0]:
+                continue  # nothing loaded yet, nothing to replace
+            sql = window_delete_sql(
+                target.style, clickhouse,
+                client.make_qualified_table_name(table),
+                client.escape_column_name(naming.normalize_identifier(target.cursor)),
+            )
+            try:
+                client.execute_sql(sql, target.window_start)
+            except Exception as error:
+                if target.style != "lightweight" or not clickhouse:
+                    raise
+                try:
+                    version = server_version(client)
+                except Exception:
+                    version = "unknown"
+                raise WindowLoadError(
+                    f"table {target.table!r}: the server rejected window_delete: "
+                    f"lightweight (server version {version}): {error}"
+                ) from error
+
+
+@contextmanager
+def window_run(
+    pipeline: Any,
+    source: Any,
+    settings: Dict[str, Any],
+    names: Optional[Iterable[str]] = None,
+    now: Optional[datetime] = None,
+) -> Iterator[List[WindowTarget]]:
+    """Prepare the run and, in window mode, delete the window before the load step.
+
+    With no cap and no window setting this does nothing at all.
+
+    The delete is armed by the FIRST ``extract`` of the pipeline finishing, and
+    fires on the next ``load``. A second run on the same pipeline object (a run
+    record, say) therefore never deletes, and neither does one whose own
+    extract failed.
+    """
+    targets = prepare_run(pipeline, source, settings, names, now)
+    if not targets:
+        yield targets
+        return
+    original_extract, original_load = pipeline.extract, pipeline.load
+    seen = {"started": False, "armed": False, "fired": False}
+
+    def extract(*args: Any, **kwargs: Any) -> Any:
+        if seen["started"]:
+            return original_extract(*args, **kwargs)
+        seen["started"] = True
+        result = original_extract(*args, **kwargs)
+        seen["armed"] = True
+        return result
+
+    def load(*args: Any, **kwargs: Any) -> Any:
+        if seen["armed"] and not seen["fired"]:
+            seen["fired"] = True
+            _delete_window(pipeline, source, targets)
+        return original_load(*args, **kwargs)
+
+    pipeline.extract, pipeline.load = extract, load
+    try:
+        yield targets
+    finally:
+        # The instance attributes shadow the methods; dropping them restores the class's.
+        pipeline.__dict__.pop("extract", None)
+        pipeline.__dict__.pop("load", None)
+
+
+def window_adapter(
+    settings: Dict[str, Any], inner: Optional[Callable[..., Any]] = None
+) -> Callable[[Any], Any]:
+    """A ``table_adapter_callback`` that finishes the incremental once the table is reflected.
+
+    It runs after reflection and before the first query is built, which is the
+    first moment the cursor column's type is known. It
+
+    * sets dlt's ``lag`` from ``lookback_days``: seconds for a datetime column,
+      days for a date column; any other type is refused naming table and column;
+    * for ``load: window``, sets the incremental's ``primary_key`` to ``()`` so
+      dlt's boundary dedup is off. Passing it as an incremental argument does
+      not survive: sql_database copies the reflected key over it.
+    """
+    import dlt
+    import sqlalchemy as sa
+
+    def adapt(table: Any) -> Any:
+        if inner is not None:
+            table = inner(table) or table
+        spec = settings.get(table.name)
+        if spec is None:
+            return table
+        wrapper = dlt.current.resource().incremental
+        if spec.load == "window":
+            # dlt copies the reflected key onto the incremental when it applies the
+            # reflected hints, which would turn the dedup back on. An append table
+            # has no use for the key, so the reflected one is dropped here.
+            for column in list(table.primary_key.columns):
+                column.primary_key = False
+            table.primary_key = sa.PrimaryKeyConstraint()
+            # The resource itself carries the key as a hint too, and dlt copies it onto
+            # the incremental each time hints are merged.
+            dlt.current.resource().apply_hints(primary_key=())
+            wrapper.incremental.primary_key = ()
+        if not spec.lookback_days:
+            wrapper.bind(None)
+            return table
+        column = table.c.get(spec.cursor)
+        ctype = getattr(column, "type", None)
+        if isinstance(ctype, sa.DateTime):
+            lag = spec.lookback_days * SECONDS_PER_DAY
+        elif isinstance(ctype, sa.Date):
+            lag = spec.lookback_days
+        else:
+            raise WindowLoadError(
+                f"table {table.name!r}: lookback_days needs a date or datetime cursor, "
+                f"and column {spec.cursor!r} is {ctype!r}."
+            )
+        wrapper.incremental.lag = lag
+        # start_value was taken when the incremental was bound, before the lag.
+        wrapper.bind(None)
+        return table
+
+    return adapt
+
+
+__all__ = [
+    "LIGHTWEIGHT_DELETE_MIN_VERSION", "WindowLoadError", "WindowTarget", "window_adapter",
+    "parse_version", "prepare_run", "require_lightweight_delete", "window_delete_sql",
+    "window_run",
+]

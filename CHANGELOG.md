@@ -10,6 +10,18 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
+
+- `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime).
+- `cursor_cap: now`: clamp the stored cursor to the current time before the run, clearing its boundary hashes when it clamps.
+- `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
+- `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server.
+- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column.
+
+Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination.
+
 ## 0.25.2 — 2026-12-14
 
 Cut at `663be88`, the merge of #226. It carries everything merged since `v0.25.1`: #223, #224, #225 and #226.

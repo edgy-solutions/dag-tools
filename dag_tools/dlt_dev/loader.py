@@ -125,7 +125,10 @@ def build_runnables_from_defs(
     # deployed asset does.
     raw_table_config = attrs.pop("table_config", None) or {}
     if raw_table_config:
-        from dag_tools.components.restate_dlt_sync.component import build_table_hints
+        from dag_tools.components.restate_dlt_sync.component import (
+            build_incremental_settings,
+            build_table_hints,
+        )
         from dag_tools.components.restate_dlt_sync.config import TableSpec
 
         specs = {
@@ -134,6 +137,8 @@ def build_runnables_from_defs(
             if name in sources
         }
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
+        if build_incremental_settings(specs):
+            attrs["incremental_settings"] = build_incremental_settings(specs)
 
     # row_filters reach the source through the query callback, exactly as in
     # the component. Resolved by the SAME function, so a local run is

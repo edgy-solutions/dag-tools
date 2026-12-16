@@ -32,7 +32,10 @@ from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig
 from .config import ControlTableSpec, MeiTableSpec, TableSpec
 # Lifted to the shared dlt factory; re-exported because dlt_dev.loader and
 # downstream repos import it from here.
-from dag_tools.asset_wrappers.dlt_assets_factory import build_table_hints  # noqa: F401
+from dag_tools.asset_wrappers.dlt_assets_factory import (  # noqa: F401
+    build_incremental_settings,
+    build_table_hints,
+)
 
 
 def _executable_asset_keys(items: List[Any]) -> List[AssetKey]:
@@ -482,6 +485,9 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
             pipeline_attrs["hints"] = build_table_hints(
                 table_config, pipeline_attrs.pop("hints", None) or {}
             )
+            incremental_settings = build_incremental_settings(table_config)
+            if incremental_settings:
+                pipeline_attrs["incremental_settings"] = incremental_settings
 
             pydantic_config = DltAssetGroupConfig(
                 name=pipeline_attrs.pop("name", pipeline_key),

@@ -11,6 +11,7 @@ from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     DltAssetGroupConfig,
     TableSpec,
+    build_incremental_settings,
     build_table_hints,
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
@@ -145,6 +146,9 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 pipeline_attrs["hints"] = build_table_hints(
                     table_config, pipeline_attrs.pop("hints", None) or {}
                 )
+                incremental_settings = build_incremental_settings(table_config)
+                if incremental_settings:
+                    pipeline_attrs["incremental_settings"] = incremental_settings
             query_callback = callback_for(
                 pipeline_key, raw_row_filters, sources,
                 builds_sql_query=(
