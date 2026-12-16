@@ -33,6 +33,14 @@ it back are named.
   the kind's `execute`.
 - **Not verified by anyone** against a real ClickHouse server: the existence check (`get_storage_tables`), the
   `EXISTS` emptiness probe and the drop were run on DuckDB only.
+- **Known limits:**
+  - A source kind's separate backfill pipeline (systemlink's `<name>_backfill`) is not healed; only the main pipeline's
+    tables and state are checked.
+  - With `merge` loads, dlt may recreate a dropped table itself with only the new load's rows. Only `missing_tables`
+    reloads the full history; without it such a table silently holds a partial history.
+  - Restate pipelines get `heal` only where their assets are built through the shared dlt path (`create_dlt_assets`).
+  - Not checked locally on the Dagster floor (1.10.19); the materialization metadata uses `MaterializeResult._replace`,
+    present in 1.6.6, 1.11.3 and 1.12.18. CI's floor job settles it.
 
 ## 0.25.2 — 2026-12-14
 
