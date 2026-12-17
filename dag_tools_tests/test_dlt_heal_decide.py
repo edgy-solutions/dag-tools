@@ -75,8 +75,8 @@ def test_a_resource_both_missing_and_empty_is_reported_missing():
 
 
 def test_a_missing_table_is_not_also_counted_empty():
-    plan = decide(TABLES, EVERYTHING - {"beta"}, {"beta"}, {"beta"}, BOTH)
-    assert plan.tables == {"beta": MISSING}
+    plan = decide(TABLES, EVERYTHING - {"beta"}, {"beta"}, {"beta"}, HealSettings(empty_tables=True))
+    assert not plan
 
 
 def test_only_cursor_resources_root_tables_are_probed_for_emptiness():

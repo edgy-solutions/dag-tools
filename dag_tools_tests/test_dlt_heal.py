@@ -22,7 +22,9 @@ CURSORS = {
 
 
 class Env:
-    def __init__(self, tmp_path, monkeypatch, disposition="merge", **pipeline):
+    def __init__(
+        self, tmp_path, monkeypatch, disposition="merge", tables=("widgets", "gadgets"), **pipeline
+    ):
         import dlt
 
         monkeypatch.setenv("DLT_DATA_DIR", (tmp_path / "dlt_home").as_posix())
@@ -31,12 +33,12 @@ class Env:
         monkeypatch.setattr(dlt_assets_parsing, "get_destination", lambda *a, **k: dest)
         monkeypatch.chdir(tmp_path)
         spec = {
-            "name": "healme", "dest_schema": "raw", "sources": ["widgets", "gadgets"],
+            "name": "healme", "dest_schema": "raw", "sources": list(tables),
             "table_config": CURSORS,
             "pipeline_kwargs": {"write_disposition": disposition}, **pipeline,
         }
         self.defs = load_component(
-            tmp_path, monkeypatch, pipelines={"p": spec}, tables=("widgets", "gadgets"),
+            tmp_path, monkeypatch, pipelines={"p": spec}, tables=tables,
         )
         self.source_write("INSERT INTO widgets VALUES (2, 'b')")
         self.source_write("INSERT INTO gadgets VALUES (2, 'b')")
@@ -505,3 +507,168 @@ def test_control_with_healing_off_a_failing_state_restore_is_not_heal_s_failure(
     monkeypatch.setattr(dlt.Pipeline, "sync_destination", _sync_boom)
     result = env.run()
     assert "healing is on" not in _failure_text(result)
+
+
+# --- never-loaded tables, cursorless resources, selection, the dev loop, opt-outs ---
+
+
+def test_a_table_dlt_never_created_is_not_healed_every_run(tmp_path, monkeypatch, spies):
+    """A resource that yielded no row has no destination table, ever: dlt creates a table only once it has seen data."""
+    table_config = {**CURSORS, "ghosts": {"primary_key": "id", "cursor": "id"}}
+    env = Env(
+        tmp_path, monkeypatch, heal={"missing_tables": True},
+        tables=("widgets", "gadgets", "ghosts"), table_config=table_config,
+    )
+    env.source_write("DELETE FROM ghosts")
+    env.settle()
+    assert env.tables() == {"widgets", "gadgets"} | {t for t in env.tables() if t.startswith("_dlt")}
+    result = env.run()
+    assert result.success
+    assert _healed(result) == {} and spies["drop"] == []
+
+
+def test_a_resource_with_no_cursor_is_not_healed_when_its_table_is_emptied(tmp_path, monkeypatch, spies):
+    table_config = {"widgets": {"primary_key": "id", "cursor": "id"}, "gadgets": {"primary_key": "id"}}
+    env = Env(
+        tmp_path, monkeypatch, disposition="replace",
+        heal={"empty_tables": True}, table_config=table_config,
+    )
+    env.settle()
+    env.sql("delete from raw.gadgets")
+    env.sql("delete from raw.widgets")
+    result = env.run()
+    assert result.success
+    assert _healed(result) == {"widgets": "empty"}
+    assert spies["drop"] == [["widgets"]]
+
+
+def _key(env, table):
+    keys = [k for a in env.defs.assets for k in (a.keys if hasattr(a, 'keys') else [a.key]) if k.path[0] == "dlt" and k.path[-1] == table]
+    assert len(keys) == 1
+    return keys[0]
+
+
+def test_only_the_selected_asset_is_checked_and_healed(tmp_path, monkeypatch, spies):
+    env = Env(tmp_path, monkeypatch, heal={"missing_tables": True})
+    env.settle()
+    env.sql("drop table raw.gadgets")
+    env.sql("drop table raw.widgets")
+    result = dg.materialize(
+        list(env.defs.assets), resources=env.defs.resources, raise_on_error=False,
+        selection=[_key(env, "widgets")],
+    )
+    assert result.success
+    assert spies["drop"] == [["widgets"]]
+    assert _healed(result) == {"widgets": "missing"}
+    assert env.tables() >= {"widgets"} and "gadgets" not in env.tables()
+
+
+def _runnable(tmp_path, monkeypatch, extra=""):
+    pytest.importorskip("yaml")
+    from dag_tools.dlt_dev import build_runnables_from_defs
+
+    monkeypatch.setenv("DLT_DATA_DIR", (tmp_path / "dlt_home").as_posix())
+    db = tmp_path / "source.db"
+    con = sqlite3.connect(db)
+    for table in ("widgets", "gadgets"):
+        con.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, name TEXT)")
+        con.executemany(f"INSERT INTO {table} VALUES (?, 'x')", [(1,), (2,)])
+    con.commit()
+    con.close()
+    path = tmp_path / "defs.yaml"
+    path.write_text(
+        "type: dag_tools.DltPipelineComponent\n"
+        "attributes:\n"
+        "  source_config:\n"
+        f"    drivername: sqlite\n    credentials: sqlite:///{db.as_posix()}\n"
+        "    database: main\n    schema: main\n"
+        "  dest_config:\n"
+        f"    drivername: duckdb\n    credentials: {(tmp_path / 'w.duckdb').as_posix()}\n"
+        "    database: warehouse\n    schema: raw\n"
+        "  pipelines:\n"
+        "    one:\n"
+        "      sources: [widgets, gadgets]\n"
+        "      table_config:\n"
+        "        widgets: {primary_key: id, cursor: id}\n"
+        f"        gadgets: {{primary_key: id, cursor: id{extra}}}\n"
+        "      heal:\n        missing_tables: true\n",
+        encoding="utf-8",
+    )
+    return build_runnables_from_defs(
+        str(path), pipeline="one", destination=(tmp_path / "w.duckdb").as_posix()
+    )[0]
+
+
+def test_the_dev_loop_heals_a_dropped_table_in_full(tmp_path, monkeypatch):
+    runnable = _runnable(tmp_path, monkeypatch)
+    runnable.run()
+    runnable.run()
+    con = duckdb.connect((tmp_path / "w.duckdb").as_posix())
+    con.execute("drop table raw.widgets")
+    con.close()
+    runnable.run()
+    con = duckdb.connect((tmp_path / "w.duckdb").as_posix())
+    try:
+        assert sorted(r[0] for r in con.execute("select id from raw.widgets").fetchall()) == [1, 2]
+    finally:
+        con.close()
+
+
+def test_the_dev_loader_carries_the_opt_out_to_the_runnable(tmp_path, monkeypatch):
+    runnable = _runnable(tmp_path, monkeypatch, extra=", heal: false")
+    assert runnable.config.heal_excluded == ["gadgets"]
+
+
+def test_the_restate_component_carries_the_opt_out_to_the_asset_group(monkeypatch):
+    from dag_tools.components.restate_dlt_sync import component as restate
+
+    seen = []
+    real = restate.create_dlt_assets
+
+    def spy(*a, **k):
+        seen.append(k["config"])
+        return real(*a, **k)
+
+    monkeypatch.setattr(restate, "create_dlt_assets", spy)
+    comp = restate.RestateDltSyncComponent(
+        source_config={
+            "type": "sql_database", "drivername": "sqlite", "credentials": "sqlite://",
+            "database": "main", "schema": "main",
+        },
+        dest_config={"type": "duckdb", "credentials": "w.duckdb", "database": "w", "schema": "raw"},
+        restate_endpoint="http://restate.invalid/ack/send",
+        pipelines={"p": {
+            "dest_schema": "raw", "sources": ["widgets", "gadgets"],
+            "table_config": {
+                "widgets": {"primary_key": "id"},
+                "gadgets": {"primary_key": "id", "heal": False},
+            },
+            "heal": {"missing_tables": True},
+        }},
+    )
+    comp.build_defs(None)
+    assert seen[0].heal_excluded == ["gadgets"]
+
+
+def test_an_opt_out_is_matched_to_the_resource_without_regard_to_case(tmp_path, monkeypatch):
+    runnable = _runnable(tmp_path, monkeypatch)
+    runnable.run()
+    runnable.run()
+    con = duckdb.connect((tmp_path / "w.duckdb").as_posix())
+    con.execute("drop table raw.widgets")
+    con.execute("drop table raw.gadgets")
+    con.close()
+    seen = []
+    real = dlt_heal_run.existing_tables
+
+    def watching(pipeline, tables):
+        seen.extend(tables)
+        return real(pipeline, tables)
+
+    monkeypatch.setattr(dlt_heal_run, "existing_tables", watching)
+    healed = dlt_heal_run.heal_before_run(
+        runnable.pipeline, runnable.source.schema.name,
+        list(runnable.source.selected_resources), runnable.config.heal, exclude=["GADGETS"],
+    )
+    assert healed == {"widgets": "missing"}
+    assert "gadgets" not in seen and "widgets" in seen
