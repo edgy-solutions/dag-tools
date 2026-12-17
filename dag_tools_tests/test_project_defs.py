@@ -220,3 +220,105 @@ def test_a_schedule_job_named_like_a_dlt_pipelines_job_is_refused(project: Proje
         project_defs.defs()
     text = str(caught.value)
     assert "ingest" in text and "sched" in text and "'alpha_job'" in text
+
+
+# C. `_of_type` across dagster versions ---------------------------------------------------
+
+class _Kind:
+    pass
+
+
+class _Loc:
+    """What dagster 1.13.30 and later hands out: a location with a file and an optional instance key."""
+
+    def __init__(self, file_path: Path, instance_key: Any = None) -> None:
+        self.file_path = file_path
+        self.instance_key = instance_key
+
+
+class _SyntheticLoc:
+    """A location that names no file, such as the tree root."""
+
+    def __repr__(self) -> str:
+        return "<root>"
+
+
+class _LocOnlyDecl:
+    """Dagster 1.13.30 and later: `loc`, and no `path`."""
+
+    component_type = _Kind
+
+    def __init__(self, loc: Any) -> None:
+        self.loc = loc
+
+
+class _PathOnlyDecl:
+    """Dagster before 1.13.30: `path`, and no `loc`."""
+
+    component_type = _Kind
+
+    def __init__(self, path: Any) -> None:
+        self.path = path
+
+
+class _FakeTree:
+    def __init__(self, root: Path, decls: Any) -> None:
+        self.defs_module_path = root
+        self._decls = decls
+
+    def find_root_decl(self) -> Any:
+        return self
+
+    def iterate_all_component_decls(self) -> Any:
+        return iter(self._decls)
+
+    def load_component(self, where: Any) -> str:
+        return f"loaded:{where.file_path if hasattr(where, 'file_path') else where}"
+
+
+def test_a_decl_with_only_loc_is_read_from_loc(tmp_path: Path) -> None:
+    loc = _Loc(tmp_path / "a" / "b", instance_key=2)
+    found = project_defs._of_type(_FakeTree(tmp_path, [_LocOnlyDecl(loc)]), _Kind)
+    assert found == [("a/b[2]", f"loaded:{loc.file_path}")]
+
+
+def test_a_decl_with_only_path_still_works(tmp_path: Path) -> None:
+    where = _Loc(tmp_path / "a")
+    found = project_defs._of_type(_FakeTree(tmp_path, [_PathOnlyDecl(where)]), _Kind)
+    assert found == [("a", f"loaded:{where.file_path}")]
+
+
+def test_a_location_with_no_file_does_not_crash(tmp_path: Path) -> None:
+    found = project_defs._of_type(_FakeTree(tmp_path, [_LocOnlyDecl(_SyntheticLoc())]), _Kind)
+    assert found == [("<root>", "loaded:<root>")]
+
+
+class _LeafDecl:
+    """A decl with no children, as the asset and job checks walk them."""
+
+    def __init__(self, **place: Any) -> None:
+        for name, value in place.items():
+            setattr(self, name, value)
+
+    def iterate_child_component_decls(self) -> Any:
+        return iter(())
+
+
+class _BuildingTree(_FakeTree):
+    def build_defs_at_path(self, where: Any) -> dg.Definitions:
+        assert isinstance(where, _Loc), "the decl's own place is passed, not a missing attribute"
+        return dg.Definitions(
+            assets=[dg.AssetSpec("shared")],
+            jobs=[dg.define_asset_job("shared_job", selection="shared")],
+        )
+
+
+@needs_1_11
+@pytest.mark.parametrize("place", ["loc", "path"])
+def test_the_asset_and_job_checks_read_either_attribute(tmp_path: Path, place: str) -> None:
+    decls = [_LeafDecl(**{place: _Loc(tmp_path / name)}) for name in ("one", "two")]
+    tree = _BuildingTree(tmp_path, decls)
+    with pytest.raises(ValueError, match="both build the asset 'shared'"):
+        project_defs._asset_names(tree)
+    with pytest.raises(ValueError, match="both define the job 'shared_job'"):
+        project_defs._job_names(tree)

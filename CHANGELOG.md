@@ -10,6 +10,15 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Fixed
+
+- **On dagster 1.13.30 and later, building definitions with the project-defs entry point failed with
+  `'YamlDecl' object has no attribute 'path'`.** Dagster renamed the decl's `path` to `loc`. `dag_tools.project_defs`
+  now reads `loc` and falls back to `path`, so older dagster still works. A location that names no file (the tree
+  root) is shown by its own text instead of raising. No signature, export or default changed.
+
 ## 0.25.3 — 2026-12-17
 
 Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
