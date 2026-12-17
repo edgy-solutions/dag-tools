@@ -14,6 +14,18 @@ it back are named.
 
 ### Changed
 
+- **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
+  `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
+  adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
+  The weekly and manual runs of the adapter extras workflow, and the dagster compat-floor job, still resolve
+  fresh. A new `newest` job installs the newest versions and runs the full suite with `continue-on-error`, as an
+  early warning that never blocks a merge. The `_Context` test doubles in the dbt and DataHub connection tests
+  now carry `load_component_at_path` and `build_defs_at_path`, which dagster 1.12 reads, so 35 tests that failed
+  on the locked dagster 1.12.18 now pass at the dagster floor, the lock and the newest. CI and tests only: no
+  signature, export or default changed. The workflows use `astral-sh/setup-uv`, which installs the newest uv. No
+  minimum uv follows from the lock's revision 5: uv's docs say a revision change never makes an older uv error, and
+  the schema version is still 1.
+
 - **The dlt floor is now 1.32.0, and the lock is 1.33.0.** **Users on dlt below 1.32.0 must upgrade dlt**: the
   resolver refuses to install this release next to an older dlt. **A dependency floor changed**; no dag-tools
   signature, export or default changed. Evidence: dlt 1.24.0 is the first release that can create a ClickHouse
