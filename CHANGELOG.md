@@ -71,7 +71,7 @@ it back are named.
   above left for later: `.[all]` now resolves dagster 1.13.34, so "up to 1.13.31" there describes the state before this
   change. `uv.lock` moves dagster and its sibling packages to 1.13.34, and dagster-aws, dagster-dbt and dagster-dlt to
   0.29.34, on Python 3.11 and later; on Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries.
-  acryl-datahub and the plugin move from 1.3.1.10 to 1.9.0.6 on every Python, and sqlglot moves from 27.27.0 to 30.22.0.
+  acryl-datahub and the plugin move from 1.3.1.10 to 1.9.0.6, and sqlglot from 27.27.0 to 30.22.0, on Python 3.11 and later. **On Python 3.10 the `datahub` extra keeps the old limit (below 1.4)**: acryl-datahub 1.4.0.4 and later pin `sqlglot[c]`, whose compiled part ships wheels for Python 3.11 and later only; on 3.10 it builds from source and `import sqlglot` then fails, which also breaks dlt. So 3.10 stays at acryl-datahub 1.3.1.10 and sqlglot 27.27.0.
   **How the pairing works:** dagster-dbt's own sqlglot bounds pair it with the right acryl-datahub, because a version
   marker cannot tie one package's bound to another's. dagster-dbt 0.28.18 to 0.29.25 caps sqlglot below 28.1, so they
   resolve with acryl-datahub up to 1.4.0.3; 0.29.32 and later need sqlglot 29 or newer, so they resolve with

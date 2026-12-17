@@ -188,13 +188,21 @@ dbt-sqlserver = ["dbt-sqlserver>=1.8,<2"]
 # CI job installs dagster-dbt 0.26.19, which is below the declared floor and
 # has no cap, so that job pins acryl-datahub below 1.4 by hand.
 #
+# Python 3.10 stays below 1.4. acryl-datahub 1.4.0.4 and later pin
+# sqlglot[c], and sqlglotc ships wheels for CPython 3.11 and later only;
+# on 3.10 it builds from source and `import sqlglot` then fails
+# (AttributeError on sqlglot.expressions), which also breaks dlt. 3.10 is
+# held at dagster 1.13.29 anyway (1.13.30 and later need 3.11).
+#
 # The plugin declares dagster>=1.10.0, so it spans the supported range.
 # The component uses make_datahub_sensor, emit_asset(schema=),
 # dataset_urn_from_asset, convert_table_schema_to_schema_metadata and
 # DatasetLineage(inputs, outputs); test_datahub_plugin_surface.py checks them.
 datahub = [
-    "acryl-datahub>=1.3.1,<1.10",
-    "acryl-datahub-dagster-plugin>=1.3.1,<1.10",
+    "acryl-datahub>=1.3.1,<1.10; python_version >= '3.11'",
+    "acryl-datahub-dagster-plugin>=1.3.1,<1.10; python_version >= '3.11'",
+    "acryl-datahub>=1.3.1,<1.4; python_version < '3.11'",
+    "acryl-datahub-dagster-plugin>=1.3.1,<1.4; python_version < '3.11'",
 ]
 
 worker = [
