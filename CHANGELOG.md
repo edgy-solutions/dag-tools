@@ -14,6 +14,22 @@ it back are named.
 
 ### Changed
 
+- **The dlt floor is now 1.32.0, and the lock is 1.33.0.** **Users on dlt below 1.32.0 must upgrade dlt**: the
+  resolver refuses to install this release next to an older dlt. **A dependency floor changed**; no dag-tools
+  signature, export or default changed. Evidence: dlt 1.24.0 is the first release that can create a ClickHouse
+  `ReplacingMergeTree` table with a version column (release notes item #3366, `replacing_merge_tree` in
+  `TTableEngineType`). From 1.24.0 through 1.33.0 dlt's release notes name no `ReplacingMergeTree` or `dedup_sort`
+  fix, and the engine code in dlt's ClickHouse client and `get_dedup_sort_tuple` are unchanged across those
+  releases (compared in each release's PyPI wheel). 1.32.0 is the floor because of a ClickHouse fix in its release
+  notes ("derive the primary key from the sort key when no primary key hint is set", in item #4536). Before 1.32.0,
+  a table with a sort key and no primary-key hint is created with `PRIMARY KEY tuple()`, and dlt's own comment says
+  an explicit empty primary key overrides the index ClickHouse derives from `ORDER BY`. From 1.32.0 dlt leaves out
+  the clause, so ClickHouse uses the sort key as the primary key. This matters for a `ReplacingMergeTree` table
+  whose dedup is keyed on the sort key; it does not change dedup itself, which follows `ORDER BY`. The table option
+  that uses the engine comes in a later change. Until then, tables whose rows get updated should use the merge load
+  (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
+  floor); nothing ran against a real ClickHouse server.
+
 - **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
   to its vendor unless told not to. From a site's network that call leaves the site, and where outbound TLS is
   intercepted it fails and retries for several seconds after every ingestion. The CLI's environment now sets
