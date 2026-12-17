@@ -79,7 +79,7 @@ it back are named.
   still has a partner. The CI compat-floor job still pins acryl-datahub below 1.4 by hand, because dagster-dbt 0.26.19
   has no sqlglot cap. **Who must act:** a deployment that uses the DataHub sensor should confirm that its DataHub
   server accepts the 1.9 client before upgrading, or pin `acryl-datahub` below 1.4 in its own requirements (that keeps
-  an older dagster-dbt, 0.29.25 or earlier). A dependency bound widened; no signature, export or default changed.
+  dagster-dbt at 0.29.31 or earlier, so dagster at 1.13.31 or earlier). A dependency bound widened; no signature, export or default changed.
 
 ## 0.25.3 — 2026-12-17
 
