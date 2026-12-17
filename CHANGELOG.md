@@ -19,6 +19,53 @@ it back are named.
   now reads `loc` and falls back to `path`, so older dagster still works. A location that names no file (the tree
   root) is shown by its own text instead of raising. No signature, export or default changed.
 
+### Changed
+
+- **`dagster-embedded-elt` is removed from the `orchestrator` extra, and the lock now records dagster 1.13.31.**
+  The package has been deprecated upstream since 0.26: each of its modules only re-exports `dagster_dlt` or
+  `dagster_sling` and warns on import. dag-tools never imported it. Its last release pins `dagster==1.13.1`, which
+  held the lock there. `uv.lock` now moves dagster, dagit, dagster-cloud, dagster-cloud-cli, dagster-graphql,
+  dagster-pipes, dagster-shared and dagster-webserver to 1.13.31, and dagster-aws, dagster-dbt and dagster-dlt to
+  0.29.31, from 1.13.1 / 0.29.1. dagster-embedded-elt, dagster-sling, sling and sling-mac-arm64 leave the lock; no
+  other package changed. On Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries, the last
+  release that supports 3.10. What still limits it: the `datahub` extra keeps acryl-datahub and
+  acryl-datahub-dagster-plugin below 1.4, and those pin sqlglot 27.27.0, while dagster-dbt 0.29.32 and later
+  (dagster 1.13.32 and later) need sqlglot 29 or newer. So `.[all]` resolves dagster up to 1.13.31; raising that
+  limit is a separate change. **Who must act:** anyone whose own code imports `dagster_embedded_elt` or
+  `dagster_sling`, and relied on this extra to install it, must now install `dagster-dlt` or `dagster-sling`
+  directly. A dependency was removed from the `orchestrator` extra; no signature, export or default changed, and
+  the declared minimums are unchanged (dagster 1.12.18 via the 0.28.18 libraries; the CI compat-floor job still
+  tests 1.10.19). The `_Context` test doubles in the dbt and DataHub connection tests also carry
+  `component_loc`, which dagster 1.13.30 and later read.
+
+- **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
+  `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
+  adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
+  The weekly and manual runs of the adapter extras workflow, and the dagster compat-floor job, still resolve
+  fresh. A new `newest` job installs the newest versions and runs the full suite with `continue-on-error`, as an
+  early warning that never blocks a merge. The `_Context` test doubles in the dbt and DataHub connection tests
+  now carry `load_component_at_path` and `build_defs_at_path`, which dagster 1.12 reads, so 35 tests that failed
+  on the locked dagster 1.12.18 now pass at the dagster floor, the lock and the newest. CI and tests only: no
+  signature, export or default changed. The workflows use `astral-sh/setup-uv`, which installs the newest uv. No
+  minimum uv follows from the lock's revision 5: uv's docs say a revision change never makes an older uv error, and
+  the schema version is still 1.
+
+- **The dlt floor is now 1.32.0, and the lock is 1.33.0.** **Users on dlt below 1.32.0 must upgrade dlt**: the
+  resolver refuses to install this release next to an older dlt. **A dependency floor changed**; no dag-tools
+  signature, export or default changed. Evidence: dlt 1.24.0 is the first release that can create a ClickHouse
+  `ReplacingMergeTree` table with a version column (release notes item #3366, `replacing_merge_tree` in
+  `TTableEngineType`). From 1.24.0 through 1.33.0 dlt's release notes name no `ReplacingMergeTree` or `dedup_sort`
+  fix, and the engine code in dlt's ClickHouse client and `get_dedup_sort_tuple` are unchanged across those
+  releases (compared in each release's PyPI wheel). 1.32.0 is the floor because of a ClickHouse fix in its release
+  notes ("derive the primary key from the sort key when no primary key hint is set", in item #4536). Before 1.32.0,
+  a table with a sort key and no primary-key hint is created with `PRIMARY KEY tuple()`, and dlt's own comment says
+  an explicit empty primary key overrides the index ClickHouse derives from `ORDER BY`. From 1.32.0 dlt leaves out
+  the clause, so ClickHouse uses the sort key as the primary key. This matters for a `ReplacingMergeTree` table
+  whose dedup is keyed on the sort key; it does not change dedup itself, which follows `ORDER BY`. The table option
+  that uses the engine comes in a later change. Until then, tables whose rows get updated should use the merge load
+  (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
+  floor); nothing ran against a real ClickHouse server.
+
 ## 0.25.3 — 2026-12-17
 
 Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
@@ -62,49 +109,6 @@ Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2
 
 
 ### Changed
-
-- **`dagster-embedded-elt` is removed from the `orchestrator` extra, and the lock now records dagster 1.13.31.**
-  The package has been deprecated upstream since 0.26: each of its modules only re-exports `dagster_dlt` or
-  `dagster_sling` and warns on import. dag-tools never imported it. Its last release pins `dagster==1.13.1`, which
-  held the lock there. `uv.lock` now moves dagster, dagit, dagster-cloud, dagster-cloud-cli, dagster-graphql,
-  dagster-pipes, dagster-shared and dagster-webserver to 1.13.31, and dagster-aws, dagster-dbt and dagster-dlt to
-  0.29.31, from 1.13.1 / 0.29.1. dagster-embedded-elt, dagster-sling, sling and sling-mac-arm64 leave the lock; no
-  other package changed. On Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries, the last
-  release that supports 3.10. What still limits it: the `datahub` extra keeps acryl-datahub and
-  acryl-datahub-dagster-plugin below 1.4, and those pin sqlglot 27.27.0, while dagster-dbt 0.29.32 and later
-  (dagster 1.13.32 and later) need sqlglot 29 or newer. So `.[all]` resolves dagster up to 1.13.31; raising that
-  limit is a separate change. **Who must act:** anyone whose own code imports `dagster_embedded_elt` or
-  `dagster_sling`, and relied on this extra to install it, must now install `dagster-dlt` or `dagster-sling`
-  directly. A dependency was removed from the `orchestrator` extra; no signature, export or default changed, and
-  the declared minimums are unchanged (dagster 1.12.18 via the 0.28.18 libraries; the CI compat-floor job still
-  tests 1.10.19).
-- **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
-  `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
-  adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
-  The weekly and manual runs of the adapter extras workflow, and the dagster compat-floor job, still resolve
-  fresh. A new `newest` job installs the newest versions and runs the full suite with `continue-on-error`, as an
-  early warning that never blocks a merge. The `_Context` test doubles in the dbt and DataHub connection tests
-  now carry `load_component_at_path` and `build_defs_at_path`, which dagster 1.12 reads, so 35 tests that failed
-  on the locked dagster 1.12.18 now pass at the dagster floor, the lock and the newest. CI and tests only: no
-  signature, export or default changed. The workflows use `astral-sh/setup-uv`, which installs the newest uv. No
-  minimum uv follows from the lock's revision 5: uv's docs say a revision change never makes an older uv error, and
-  the schema version is still 1.
-
-- **The dlt floor is now 1.32.0, and the lock is 1.33.0.** **Users on dlt below 1.32.0 must upgrade dlt**: the
-  resolver refuses to install this release next to an older dlt. **A dependency floor changed**; no dag-tools
-  signature, export or default changed. Evidence: dlt 1.24.0 is the first release that can create a ClickHouse
-  `ReplacingMergeTree` table with a version column (release notes item #3366, `replacing_merge_tree` in
-  `TTableEngineType`). From 1.24.0 through 1.33.0 dlt's release notes name no `ReplacingMergeTree` or `dedup_sort`
-  fix, and the engine code in dlt's ClickHouse client and `get_dedup_sort_tuple` are unchanged across those
-  releases (compared in each release's PyPI wheel). 1.32.0 is the floor because of a ClickHouse fix in its release
-  notes ("derive the primary key from the sort key when no primary key hint is set", in item #4536). Before 1.32.0,
-  a table with a sort key and no primary-key hint is created with `PRIMARY KEY tuple()`, and dlt's own comment says
-  an explicit empty primary key overrides the index ClickHouse derives from `ORDER BY`. From 1.32.0 dlt leaves out
-  the clause, so ClickHouse uses the sort key as the primary key. This matters for a `ReplacingMergeTree` table
-  whose dedup is keyed on the sort key; it does not change dedup itself, which follows `ORDER BY`. The table option
-  that uses the engine comes in a later change. Until then, tables whose rows get updated should use the merge load
-  (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
-  floor); nothing ran against a real ClickHouse server.
 
 - **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
   to its vendor unless told not to. From a site's network that call leaves the site, and where outbound TLS is
