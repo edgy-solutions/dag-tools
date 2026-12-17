@@ -26,8 +26,8 @@
 - If adding a new feature to an existing shared component, make the new parameters optional with sensible defaults.
 - **A local Dagster 1.10.19 floor environment is built from CI's install list, unchanged.** That list is the step
   "Install with dagster pinned to the floor" in the `dagster-floor` job of `.github/workflows/test.yml`. It includes
-  `acryl-datahub>=1.3.1,<1.4` and `acryl-datahub-dagster-plugin>=1.3.1,<1.4`, which are the pins of the `datahub`
-  extra. Leave them out and 23 tests fail on `name 'DatasetUrn' is not defined`. Ten fail directly. In the other
+  `acryl-datahub>=1.3.1,<1.4` and `acryl-datahub-dagster-plugin>=1.3.1,<1.4`, which pair it by hand with dagster-dbt
+  0.26.19 (the `datahub` extra itself now allows up to 1.10). Leave them out and 23 tests fail on `name 'DatasetUrn' is not defined`. Ten fail directly. In the other
   thirteen, `create_dlt_assets` catches the NameError, prints "could not be instantiated" and drops the dlt asset
   group. The 23 failures look like a Windows difference, but they are not one. On Windows, with uv:
   `uv venv --python 3.11 <dir>`, then `uv pip install --python <dir>/Scripts/python.exe` followed by that step's

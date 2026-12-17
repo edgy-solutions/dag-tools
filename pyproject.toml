@@ -172,35 +172,37 @@ dbt-sqlserver = ["dbt-sqlserver>=1.8,<2"]
 # the component's imports fall into their ImportError branch and building
 # the sensor fails.
 #
-# THE UPPER BOUND IS LOAD-BEARING. acryl-datahub-dagster-plugin pulls
-# acryl-datahub[sql-parser], and that extra pins sqlglot:
+# The bound below exists for sqlglot. acryl-datahub-dagster-plugin pulls
+# acryl-datahub[sql-parser], which pins sqlglot (1.3.x and 1.4.0: 27.27.0;
+# 1.4.0.4: 29.0.1; 1.9.x: 30.x), and dagster-dbt constrains sqlglot too:
 #
-#   acryl-datahub <= 1.3.1.x   ->  sqlglot[rs]==27.27.0
-#   acryl-datahub >= 1.4.0.4   ->  sqlglot 29.x, then 30.x
+#   0.28.18 - 0.29.25  sqlglot[rs]<28.1.0   -> pairs with acryl-datahub <= 1.4.0.3
+#   0.29.26 - 0.29.31  sqlglot[rs], no cap  -> either (upstream's lineage fix is in)
+#   0.29.32 and later  sqlglot[c]>=29       -> pairs with acryl-datahub >= 1.4.0.4
 #
-# while EVERY dagster-dbt release pins sqlglot[rs]<28.1.0. So the
-# previous floor of >=1.4.0.5 made dagster-dbt and the DataHub sensor
-# mutually unsatisfiable, and `pip install edgy-dag-tools[all]` failed
-# outright with a resolver error rather than installing anything.
+# No marker can tie one package's bound to another's version, so none is
+# tried. Inside the declared range dagster-dbt's own bounds do the pairing,
+# old dbt with old acryl-datahub and new with new, and the resolver refuses
+# the mixed pair. The floor stays 1.3.1 so the oldest dagster-dbt still has
+# a partner; the 0.29.26 - 0.29.31 window can take either. The compat-floor
+# CI job installs dagster-dbt 0.26.19, which is below the declared floor and
+# has no cap, so that job pins acryl-datahub below 1.4 by hand.
 #
-# Capping at <1.4 puts both back in one environment: verified with
-# dagster 1.13.16 + dagster-dbt 0.29.16 + plugin 1.3.1.10 on sqlglot
-# 27.27.0, full suite green (586 passed, nothing skipped). The plugin at
-# 1.3.1.x still exposes everything the component uses -- make_datahub_
-# sensor, emit_asset(schema=), dataset_urn_from_asset,
-# convert_table_schema_to_schema_metadata, DatasetLineage(inputs,
-# outputs) -- and declares dagster>=1.10.0, so it spans the whole
-# supported range.
+# Python 3.10 stays below 1.4. acryl-datahub 1.4.0.4 and later pin
+# sqlglot[c], and sqlglotc ships wheels for CPython 3.11 and later only;
+# on 3.10 it builds from source and `import sqlglot` then fails
+# (AttributeError on sqlglot.expressions), which also breaks dlt. 3.10 is
+# held at dagster 1.13.29 anyway (1.13.30 and later need 3.11).
 #
-# A deployment that does NOT use the dbt component can safely install a
-# newer acryl-datahub over the top; the cap exists only so the default
-# install satisfies both.
-#
-# Revisit when dagster-dbt widens its sqlglot bound, at which point this
-# cap should be raised rather than worked around.
+# The plugin declares dagster>=1.10.0, so it spans the supported range.
+# The component uses make_datahub_sensor, emit_asset(schema=),
+# dataset_urn_from_asset, convert_table_schema_to_schema_metadata and
+# DatasetLineage(inputs, outputs); test_datahub_plugin_surface.py checks them.
 datahub = [
-    "acryl-datahub>=1.3.1,<1.4",
-    "acryl-datahub-dagster-plugin>=1.3.1,<1.4",
+    "acryl-datahub>=1.3.1,<1.10; python_version >= '3.11'",
+    "acryl-datahub-dagster-plugin>=1.3.1,<1.10; python_version >= '3.11'",
+    "acryl-datahub>=1.3.1,<1.4; python_version < '3.11'",
+    "acryl-datahub-dagster-plugin>=1.3.1,<1.4; python_version < '3.11'",
 ]
 
 worker = [
@@ -346,8 +348,7 @@ dev = [
 ]
 # Everything, and it installs. This used to fail with a resolver error
 # because the datahub pin and dagster-dbt disagreed about sqlglot -- see
-# the note on the `datahub` extra for why the cap there is what makes
-# this satisfiable.
+# the note on the `datahub` extra for how the two now pair.
 all = [
     "edgy-dag-tools[orchestrator,datahub,worker,qual,broker,documents,dev]",
 ]

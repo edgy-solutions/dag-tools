@@ -31,9 +31,10 @@ jobs:
       fail-fast: false
       matrix:
         # `all` installs everything, dbt and datahub included -- the
-        # datahub extra's <1.4 cap is what makes that satisfiable. If a
-        # future bump reintroduces the sqlglot conflict, this job fails
-        # at install rather than quietly dropping one integration.
+        # datahub extra's bounds and dagster-dbt's sqlglot bounds pair up
+        # (see the note on the extra). If a bump reintroduces a sqlglot
+        # conflict, this job fails at install rather than quietly dropping
+        # one integration.
         #
         # Python is every version the classifiers claim, 3.10-3.13
         # (test_python_floor_in_ci.py holds the two in step). 3.14 is inside
