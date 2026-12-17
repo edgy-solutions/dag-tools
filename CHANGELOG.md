@@ -22,8 +22,9 @@ it back are named.
   early warning that never blocks a merge. The `_Context` test doubles in the dbt and DataHub connection tests
   now carry `load_component_at_path` and `build_defs_at_path`, which dagster 1.12 reads, so 35 tests that failed
   on the locked dagster 1.12.18 now pass at the dagster floor, the lock and the newest. CI and tests only: no
-  signature, export or default changed. The workflows use `astral-sh/setup-uv`, which installs the latest uv; the
-  lock is lock revision 5.
+  signature, export or default changed. The workflows use `astral-sh/setup-uv`, which installs the newest uv. No
+  minimum uv follows from the lock's revision 5: uv's docs say a revision change never makes an older uv error, and
+  the schema version is still 1.
 
 - **The dlt floor is now 1.32.0, and the lock is 1.33.0.** **Users on dlt below 1.32.0 must upgrade dlt**: the
   resolver refuses to install this release next to an older dlt. **A dependency floor changed**; no dag-tools
