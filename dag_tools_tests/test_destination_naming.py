@@ -244,6 +244,62 @@ def test_a_cursor_that_would_carry_over_a_table_rename_refuses_the_run_until_a_r
 
 
 @needs_build_defs
+def test_a_table_written_under_a_double_underscore_name_is_not_called_moved(depot: Depot) -> None:
+    """The Snowflake rule writes ``<database>__<schema>__<table>``; later runs must not be refused.
+
+    A ``table_name`` hint with ``__`` stands in for the rule on DuckDB. dlt keeps the
+    ``__`` when it writes, so run 2 finds the table where run 1 put it and goes on with
+    its cursor: it loads only the new bundle's rows.
+    """
+    depot.add_bundle("2026-03_depot-a")
+    depot.add_bundle("2026-04_depot-b")
+    depot.write_doc()
+    depot.write_lance(dict(UP), {"p": {"sources": ["scans"], "hints": {"scans": {**CURSOR, "table_name": "db__sch__scans"}}}})
+    defs = depot.load()
+    depot.ingest(defs, "2026-03_depot-a")
+    depot.load_lance(defs)
+    assert "db__sch__scans" in _raw_tables(depot)
+    assert depot.query("select count(*) from raw.db__sch__scans") == [(5,)]
+
+    depot.ingest(defs, "2026-04_depot-b")
+    result = depot.load_lance(defs, raise_on_error=False)
+    assert result.success, " ".join(e.event_specific_data.error.to_string() for e in result.get_step_failure_events())
+    assert depot.query("select count(*) from raw.db__sch__scans") == [(10,)]
+    assert "db_sch_scans" not in _raw_tables(depot)
+
+
+def _moved_cursor_fixture(stored: str, wanted: str) -> Tuple[Any, Any]:
+    """A pipeline whose stored schema has resource ``scans`` in ``stored``, with a cursor, and a source that now wants ``wanted``."""
+    import types
+
+    from dlt.common.schema import Schema
+
+    schema = Schema("src")
+    schema.update_table({"name": schema.naming.normalize_tables_path(stored), "resource": "scans", "columns": {}})
+    state = {"sources": {"src": {"resources": {"scans": {"incremental": {"ingested_at": {"last_value": 1}}}}}}}
+    pipeline = types.SimpleNamespace(sync_destination=lambda: None, schemas={"src": schema}, state=state)
+    source = types.SimpleNamespace(name="src", resources={"scans": types.SimpleNamespace(table_name=wanted)})
+    return pipeline, source
+
+
+def test_the_moved_cursor_check_compares_the_name_dlt_writes() -> None:
+    """A table already under its ``__`` name passes; a real move is refused and named as dlt writes it."""
+    pipeline, source = _moved_cursor_fixture("db__sch__scans", "db__sch__scans")
+    lance_kind.refuse_a_moved_cursor(pipeline, source, ["scans"], "p")
+
+    # A wanted name that normalization changes: it is compared as dlt stores it.
+    pipeline, source = _moved_cursor_fixture("DB__Sch__Scans", "DB__Sch__Scans")
+    assert list(pipeline.schemas["src"].data_tables(include_incomplete=True))[0]["name"] == "db__sch__scans"
+    lance_kind.refuse_a_moved_cursor(pipeline, source, ["scans"], "p")
+
+    pipeline, source = _moved_cursor_fixture("scans", "db__sch__scans")
+    with pytest.raises(ValueError) as refused:
+        lance_kind.refuse_a_moved_cursor(pipeline, source, ["scans"], "p")
+    assert "now loads into 'db__sch__scans'" in str(refused.value)
+    assert "db_sch_scans" not in str(refused.value)
+
+
+@needs_build_defs
 def test_control_without_the_refusal_the_renamed_table_misses_the_history(
     depot: Depot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
