@@ -14,13 +14,21 @@ it back are named.
 
 ### Changed
 
-- **The lock now records dagster 1.13.1, with the 0.29.1 libraries.** `uv.lock` moves dagster, dagster-aws,
-  dagster-dbt, dagster-dlt, dagster-embedded-elt, dagster-sling, dagster-cloud, dagster-cloud-cli,
-  dagster-graphql, dagster-pipes, dagster-shared, dagster-webserver and dagit from 1.12.18 / 0.28.18; no other
-  package changed. 1.13.1 is the newest release this project resolves: `dagster-embedded-elt` 0.29.1 pins
-  `dagster==1.13.1` and its newer releases do not exist, while dagster itself is at 1.13.34. No floor changed:
-  the declared minimums stay dagster 1.12.18 via the 0.28.18 libraries, and the CI compat-floor job still tests
-  1.10.19. No signature, export or default changed.
+- **`dagster-embedded-elt` is removed from the `orchestrator` extra, and the lock now records dagster 1.13.31.**
+  The package has been deprecated upstream since 0.26: each of its modules only re-exports `dagster_dlt` or
+  `dagster_sling` and warns on import. dag-tools never imported it. Its last release pins `dagster==1.13.1`, which
+  held the lock there. `uv.lock` now moves dagster, dagit, dagster-cloud, dagster-cloud-cli, dagster-graphql,
+  dagster-pipes, dagster-shared and dagster-webserver to 1.13.31, and dagster-aws, dagster-dbt and dagster-dlt to
+  0.29.31, from 1.13.1 / 0.29.1. dagster-embedded-elt, dagster-sling, sling and sling-mac-arm64 leave the lock; no
+  other package changed. On Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries, the last
+  release that supports 3.10. What still limits it: the `datahub` extra keeps acryl-datahub and
+  acryl-datahub-dagster-plugin below 1.4, and those pin sqlglot 27.27.0, while dagster-dbt 0.29.32 and later
+  (dagster 1.13.32 and later) need sqlglot 29 or newer. So `.[all]` resolves dagster up to 1.13.31; raising that
+  limit is a separate change. **Who must act:** anyone whose own code imports `dagster_embedded_elt` or
+  `dagster_sling`, and relied on this extra to install it, must now install `dagster-dlt` or `dagster-sling`
+  directly. A dependency was removed from the `orchestrator` extra; no signature, export or default changed, and
+  the declared minimums are unchanged (dagster 1.12.18 via the 0.28.18 libraries; the CI compat-floor job still
+  tests 1.10.19).
 - **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
   `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
   adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
