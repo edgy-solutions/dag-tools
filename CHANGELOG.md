@@ -10,7 +10,47 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.25.3 — 2026-12-17
+
+Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
+
+**Who is affected:**
+
+- **Lance pipelines with an incremental cursor whose destination table names contain `__`**, which is every lance
+  pipeline into Snowflake (`<database>__<schema>__<table>`). On 0.25.0 to 0.25.2 the moved-cursor check refused every
+  run after a table's first load, calling the table moved. A run tagged `dag_tools/lance_refresh=drop_resources` only
+  reset the table and reloaded it, and the next run was refused again. **What to do:** upgrade and rerun normally; the
+  cursor carries on and nothing is reloaded. A table that really moved, for example one still in the unprefixed
+  table it had before 0.25.0, is still refused, and correctly. Run it once with the tag
+  `dag_tools/lance_refresh=drop_resources`, selecting that asset on its own, because the tag reloads every dataset in
+  the run.
+- **Processes that run a generated dlt asset more than once without reloading definitions**, on dagster-dlt 0.29 and
+  later: the second run, or a subset run after a full one, failed in extract with `KeyError: 'name'`. Rerun
+  normally after upgrading.
+- **`CustomDbtProjectComponent` with `datahub_config`:** the DataHub token is no longer written into the recipe file,
+  and the DataHub CLI now runs with its telemetry off by default. `freshness_raise_on_error: false` is new and
+  opt-in.
+
+### Summary
+
+- **Signatures:** none changed.
+- **Exports:** none added or removed.
+- **Defaults:** one changed. `datahub ingest` runs with `DATAHUB_TELEMETRY_ENABLED=false` unless the variable is
+  already set; set it to `true` to get the old behaviour.
+- **New key:** `freshness_raise_on_error` on `CustomDbtProjectComponent` (default `true`, the old behaviour).
+- **Behaviour without a changed default:** the lance moved-cursor check compares the table name dlt writes; each
+  run of a generated dlt asset starts from the source's build-time schema.
+- **Dependencies:** none changed.
+
+**Not verified by anyone.**
+
+- The lance fix was not run against Snowflake. It was tested on DuckDB, with a `table_name` containing `__` standing
+  in for the Snowflake rule, and with a unit test of the check.
+- The second-run fix was tested in process with Dagster's `materialize`, not in a deployed code location.
+- The DataHub token and telemetry change was read from DataHub's code for how the CLI expands and masks the token;
+  it was not run against a live CLI. The dbt-to-DataHub end-to-end test runs in CI only.
+- The live-Restate test was not run; no change touches that code.
+
 
 ### Changed
 
