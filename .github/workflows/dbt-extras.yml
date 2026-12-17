@@ -4,6 +4,9 @@ name: dbt adapter extras
 # and checks they resolve and import. They are not in `all`, so the Tests
 # workflow never installs them. Runs on a dependency-file change and weekly
 # (an adapter release can break the combined resolve with no change here).
+# Pushes and pull requests install from `uv.lock`; the weekly and manual
+# runs resolve fresh, because catching a new adapter release is what the
+# schedule is for.
 # No credentials, no network beyond the install.
 
 on:
@@ -37,10 +40,18 @@ jobs:
       - name: Install system build deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev
 
+      - name: Install orchestrator and the four adapters from the lock
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: >
+          uv sync --locked --python 3.12 --extra orchestrator --extra dbt-snowflake
+          --extra dbt-databricks --extra dbt-clickhouse --extra dbt-sqlserver
+
       - name: Create venv
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         run: uv venv --python 3.12
 
-      - name: Install orchestrator and the four adapters
+      - name: Install orchestrator and the four adapters, resolved fresh
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         run: uv pip install -e ".[orchestrator,dbt-snowflake,dbt-databricks,dbt-clickhouse,dbt-sqlserver]"
 
       - name: Dependency check
