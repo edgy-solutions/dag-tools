@@ -37,12 +37,20 @@ def _put_on_path(root: Path) -> None:
 
 def _relative(tree: Any, path: Any) -> str:
     """A component's place under the defs folder, ``a/b[1]`` when its file holds several."""
+    file_path = getattr(path, "file_path", None)
+    if file_path is None:  # a synthetic location (the tree root) names no file
+        return str(path)
     try:
-        text = Path(path.file_path).relative_to(tree.defs_module_path).as_posix()
+        text = Path(file_path).relative_to(tree.defs_module_path).as_posix()
     except ValueError:
-        text = str(path.file_path)
+        text = str(file_path)
     key = getattr(path, "instance_key", None)
     return f"{text}[{key}]" if key is not None else text
+
+
+def _loc(decl: Any) -> Any:
+    """A decl's place in the tree. Dagster 1.13.30 renamed `path` to `loc`; older versions only have `path`."""
+    return getattr(decl, "loc", None) or decl.path
 
 
 def _of_type(tree: Any, kind: type) -> List[Tuple[str, Any]]:
@@ -51,7 +59,8 @@ def _of_type(tree: Any, kind: type) -> List[Tuple[str, Any]]:
     for decl in tree.find_root_decl().iterate_all_component_decls():
         component_type = decl.component_type
         if isinstance(component_type, type) and issubclass(component_type, kind):
-            found.append((_relative(tree, decl.path), tree.load_component(decl.path)))
+            loc = _loc(decl)
+            found.append((_relative(tree, loc), tree.load_component(loc)))
     return found
 
 
@@ -95,8 +104,9 @@ def _asset_names(tree: Any) -> None:
     for decl in tree.find_root_decl().iterate_all_component_decls():
         if isinstance(decl, PythonFileDecl) or any(True for _ in decl.iterate_child_component_decls()):
             continue
-        path = _relative(tree, decl.path)
-        for key in _asset_keys(tree.build_defs_at_path(decl.path)):
+        loc = _loc(decl)
+        path = _relative(tree, loc)
+        for key in _asset_keys(tree.build_defs_at_path(loc)):
             first = owners.setdefault(key, path)
             if first != path:
                 raise ValueError(
@@ -115,8 +125,9 @@ def _job_names(tree: Any) -> None:
     for decl in tree.find_root_decl().iterate_all_component_decls():
         if isinstance(decl, PythonFileDecl) or any(True for _ in decl.iterate_child_component_decls()):
             continue
-        path = _relative(tree, decl.path)
-        defs = tree.build_defs_at_path(decl.path)
+        loc = _loc(decl)
+        path = _relative(tree, loc)
+        defs = tree.build_defs_at_path(loc)
         names = {
             "job": [job.name for job in defs.jobs or []],
             "schedule": [schedule.name for schedule in defs.schedules or []],

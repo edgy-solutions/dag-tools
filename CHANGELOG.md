@@ -12,15 +12,32 @@ it back are named.
 
 ## Unreleased
 
+### Fixed
+
+- **On dagster 1.13.30 and later, building definitions with the project-defs entry point failed with
+  `'YamlDecl' object has no attribute 'path'`.** Dagster renamed the decl's `path` to `loc`. `dag_tools.project_defs`
+  now reads `loc` and falls back to `path`, so older dagster still works. A location that names no file (the tree
+  root) is shown by its own text instead of raising. No signature, export or default changed.
+
 ### Changed
 
-- **The lock now records dagster 1.13.1, with the 0.29.1 libraries.** `uv.lock` moves dagster, dagster-aws,
-  dagster-dbt, dagster-dlt, dagster-embedded-elt, dagster-sling, dagster-cloud, dagster-cloud-cli,
-  dagster-graphql, dagster-pipes, dagster-shared, dagster-webserver and dagit from 1.12.18 / 0.28.18; no other
-  package changed. 1.13.1 is the newest release this project resolves: `dagster-embedded-elt` 0.29.1 pins
-  `dagster==1.13.1` and its newer releases do not exist, while dagster itself is at 1.13.34. No floor changed:
-  the declared minimums stay dagster 1.12.18 via the 0.28.18 libraries, and the CI compat-floor job still tests
-  1.10.19. No signature, export or default changed.
+- **`dagster-embedded-elt` is removed from the `orchestrator` extra, and the lock now records dagster 1.13.31.**
+  The package has been deprecated upstream since 0.26: each of its modules only re-exports `dagster_dlt` or
+  `dagster_sling` and warns on import. dag-tools never imported it. Its last release pins `dagster==1.13.1`, which
+  held the lock there. `uv.lock` now moves dagster, dagit, dagster-cloud, dagster-cloud-cli, dagster-graphql,
+  dagster-pipes, dagster-shared and dagster-webserver to 1.13.31, and dagster-aws, dagster-dbt and dagster-dlt to
+  0.29.31, from 1.13.1 / 0.29.1. dagster-embedded-elt, dagster-sling, sling and sling-mac-arm64 leave the lock; no
+  other package changed. On Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries, the last
+  release that supports 3.10. What still limits it: the `datahub` extra keeps acryl-datahub and
+  acryl-datahub-dagster-plugin below 1.4, and those pin sqlglot 27.27.0, while dagster-dbt 0.29.32 and later
+  (dagster 1.13.32 and later) need sqlglot 29 or newer. So `.[all]` resolves dagster up to 1.13.31; raising that
+  limit is a separate change. **Who must act:** anyone whose own code imports `dagster_embedded_elt` or
+  `dagster_sling`, and relied on this extra to install it, must now install `dagster-dlt` or `dagster-sling`
+  directly. A dependency was removed from the `orchestrator` extra; no signature, export or default changed, and
+  the declared minimums are unchanged (dagster 1.12.18 via the 0.28.18 libraries; the CI compat-floor job still
+  tests 1.10.19). The `_Context` test doubles in the dbt and DataHub connection tests also carry
+  `component_loc`, which dagster 1.13.30 and later read.
+
 - **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
   `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
   adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
@@ -48,6 +65,50 @@ it back are named.
   that uses the engine comes in a later change. Until then, tables whose rows get updated should use the merge load
   (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
   floor); nothing ran against a real ClickHouse server.
+
+## 0.25.3 — 2026-12-17
+
+Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
+
+**Who is affected:**
+
+- **Lance pipelines with an incremental cursor whose destination table names contain `__`**, which is every lance
+  pipeline into Snowflake (`<database>__<schema>__<table>`). On 0.25.0 to 0.25.2 the moved-cursor check refused every
+  run after a table's first load, calling the table moved. A run tagged `dag_tools/lance_refresh=drop_resources` only
+  reset the table and reloaded it, and the next run was refused again. **What to do:** upgrade and rerun normally; the
+  cursor carries on and nothing is reloaded. A table that really moved, for example one still in the unprefixed
+  table it had before 0.25.0, is still refused, and correctly. Run it once with the tag
+  `dag_tools/lance_refresh=drop_resources`, selecting that asset on its own, because the tag reloads every dataset in
+  the run.
+- **Processes that run a generated dlt asset more than once without reloading definitions**, on dagster-dlt 0.29 and
+  later: the second run, or a subset run after a full one, failed in extract with `KeyError: 'name'`. Rerun
+  normally after upgrading.
+- **`CustomDbtProjectComponent` with `datahub_config`:** the DataHub token is no longer written into the recipe file,
+  and the DataHub CLI now runs with its telemetry off by default. `freshness_raise_on_error: false` is new and
+  opt-in.
+
+### Summary
+
+- **Signatures:** none changed.
+- **Exports:** none added or removed.
+- **Defaults:** one changed. `datahub ingest` runs with `DATAHUB_TELEMETRY_ENABLED=false` unless the variable is
+  already set; set it to `true` to get the old behaviour.
+- **New key:** `freshness_raise_on_error` on `CustomDbtProjectComponent` (default `true`, the old behaviour).
+- **Behaviour without a changed default:** the lance moved-cursor check compares the table name dlt writes; each
+  run of a generated dlt asset starts from the source's build-time schema.
+- **Dependencies:** none changed.
+
+**Not verified by anyone.**
+
+- The lance fix was not run against Snowflake. It was tested on DuckDB, with a `table_name` containing `__` standing
+  in for the Snowflake rule, and with a unit test of the check.
+- The second-run fix was tested in process with Dagster's `materialize`, not in a deployed code location.
+- The DataHub token and telemetry change was read from DataHub's code for how the CLI expands and masks the token;
+  it was not run against a live CLI. The dbt-to-DataHub end-to-end test runs in CI only.
+- The live-Restate test was not run; no change touches that code.
+
+
+### Changed
 
 - **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
   to its vendor unless told not to. From a site's network that call leaves the site, and where outbound TLS is
@@ -82,6 +143,14 @@ it back are named.
   that loads definitions afresh for every run was not affected. Seen on Dagster 1.13.1, dagster-dlt 0.29.1 and
   dlt 1.33.0; dagster-dlt 0.28 and older did not drop the local state, so the failure did not show there. No
   signature, export or default changed.
+- **A lance pipeline into Snowflake is no longer refused on every run after its first.** The moved-cursor check
+  (`refuse_a_moved_cursor`) compared the table dlt stored with a name normalized by
+  `normalize_table_identifier`, which collapses the `__` of the Snowflake rule (`<database>__<schema>__<table>`)
+  to `_`. Every table with a cursor that was already in its `__` table was reported as moved, and the error named
+  a `_` table that is never written. The check now uses `normalize_tables_path`, the name dlt itself writes, so
+  such a run goes ahead with its cursor. A table that really moved, for example one still under its name from
+  before 0.25.0, is still refused and needs one run tagged `dag_tools/lance_refresh=drop_resources`. The
+  error now names the `__` table. 0.25.0 to 0.25.2 were affected. No signature, export or default changed.
 
 ## 0.25.2 — 2026-12-14
 
