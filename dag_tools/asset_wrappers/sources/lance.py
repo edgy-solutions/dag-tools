@@ -451,7 +451,10 @@ def refuse_a_moved_cursor(pipeline: Any, source: Any, tables: Sequence[str], pip
         }
         if not cursors:
             continue
-        target = schema.naming.normalize_table_identifier(source.resources[table].table_name)
+        # The name dlt writes and stores: normalize_tables_path keeps the ``__`` of the
+        # destination rule (``<database>__<schema>__<table>``); normalize_table_identifier
+        # collapses it to ``_`` and would call every prefixed table moved.
+        target = schema.naming.normalize_tables_path(source.resources[table].table_name)
         moved = sorted(
             name for name, entry in schema.tables.items()
             if entry.get("resource") == table and not entry.get("parent") and name != target

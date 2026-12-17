@@ -87,6 +87,14 @@ it back are named.
   that loads definitions afresh for every run was not affected. Seen on Dagster 1.13.1, dagster-dlt 0.29.1 and
   dlt 1.33.0; dagster-dlt 0.28 and older did not drop the local state, so the failure did not show there. No
   signature, export or default changed.
+- **A lance pipeline into Snowflake is no longer refused on every run after its first.** The moved-cursor check
+  (`refuse_a_moved_cursor`) compared the table dlt stored with a name normalized by
+  `normalize_table_identifier`, which collapses the `__` of the Snowflake rule (`<database>__<schema>__<table>`)
+  to `_`. Every table with a cursor that was already in its `__` table was reported as moved, and the error named
+  a `_` table that is never written. The check now uses `normalize_tables_path`, the name dlt itself writes, so
+  such a run goes ahead with its cursor. A table that really moved, for example one still under its name from
+  before 0.25.0, is still refused and needs one run tagged `dag_tools/lance_refresh=drop_resources`. The
+  error now names the `__` table. 0.25.0 to 0.25.2 were affected. No signature, export or default changed.
 
 ## 0.25.2 — 2026-12-14
 
