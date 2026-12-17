@@ -14,6 +14,13 @@ it back are named.
 
 ### Changed
 
+- **The lock now records dagster 1.13.1, with the 0.29.1 libraries.** `uv.lock` moves dagster, dagster-aws,
+  dagster-dbt, dagster-dlt, dagster-embedded-elt, dagster-sling, dagster-cloud, dagster-cloud-cli,
+  dagster-graphql, dagster-pipes, dagster-shared, dagster-webserver and dagit from 1.12.18 / 0.28.18; no other
+  package changed. 1.13.1 is the newest release this project resolves: `dagster-embedded-elt` 0.29.1 pins
+  `dagster==1.13.1` and its newer releases do not exist, while dagster itself is at 1.13.34. No floor changed:
+  the declared minimums stay dagster 1.12.18 via the 0.28.18 libraries, and the CI compat-floor job still tests
+  1.10.19. No signature, export or default changed.
 - **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
   `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
   adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
