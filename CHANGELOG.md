@@ -10,6 +10,11 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+- New command `dagtools datahub audit-urns` (read-only: GraphQL queries only) and new package `dag_tools.datahub_audit`. It reports datasets one platform names several ways and lineage edges that end at stubs. No signature, export or default of existing code changed; one new CLI command group and one new package.
+- `dagtools datahub compare-urns LEFT.json RIGHT.json --out FILE` compares two saved reports by logical table and by lineage edge; it connects to nothing. `audit-urns` is built for production use: output only to a new `0o600` file (`--out`, required), token only from `--token-env`, `--max-rps`, `--page-size` 1-500, server-side `--platform`/`--domain` scope, no telemetry, redirects refused, `http(s)://` addresses only. New workflow `datahub-servers.yml` (nightly, and on changes to this package) runs the audit against the oldest and current DataHub (`.github/datahub-servers.json`). No signature, export or default of existing code changed.
+
 ## 0.25.3 — 2026-12-17
 
 Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
