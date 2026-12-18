@@ -128,12 +128,20 @@ def build_runnables_from_defs(
         from dag_tools.components.restate_dlt_sync.component import build_table_hints
         from dag_tools.components.restate_dlt_sync.config import TableSpec
 
-        specs = {
-            name: TableSpec.model_validate(spec)
-            for name, spec in raw_table_config.items()
-            if name in sources
-        }
+        from dag_tools.asset_wrappers.clickhouse_options import (
+            check_clickhouse_blocks,
+            collect_clickhouse_options,
+        )
+
+        in_sources = {n: s for n, s in raw_table_config.items() if n in sources}
+        check_clickhouse_blocks(pipeline, in_sources)
+        specs = {name: TableSpec.model_validate(spec) for name, spec in in_sources.items()}
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
+        clickhouse_options = collect_clickhouse_options(
+            pipeline, specs, attrs.get("select_columns")
+        )
+        if clickhouse_options:
+            attrs["clickhouse_options"] = clickhouse_options
 
     # row_filters reach the source through the query callback, exactly as in
     # the component. Resolved by the SAME function, so a local run is
