@@ -1,7 +1,8 @@
 """audit-urns against a real, throwaway DataHub (oldest and current in CI).
 
 Skips unless DAGTOOLS_E2E_DATAHUB_AUDIT=1. The GMS must be on loopback.
-Bring one up with dag_tools_tests/datahub_server/docker-compose.yaml.
+Bring one up as .github/workflows/datahub-servers.yml does: DataHub's quickstart
+compose at the tag, plus dag_tools_tests/datahub_server/loopback.override.yaml.
 """
 from __future__ import annotations
 

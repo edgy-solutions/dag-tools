@@ -1,0 +1,18 @@
+# Applied on top of DataHub's own quickstart compose file
+# (docker/quickstart/docker-compose.quickstart-profile.yml at the server's tag,
+# fetched by .github/workflows/datahub-servers.yml), started with the
+# `quickstart-backend` profile and only `datahub-gms-quickstart` named: GMS and
+# its storage, no frontend, no actions.
+#
+# Publishes GMS on loopback only and nothing else on the host. Needs Docker
+# Compose 2.24 or later for !override and !reset.
+services:
+  datahub-gms-quickstart:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+  kafka-broker:
+    ports: !reset []
+  mysql:
+    ports: !reset []
+  opensearch:
+    ports: !reset []
