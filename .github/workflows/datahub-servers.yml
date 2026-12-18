@@ -68,13 +68,15 @@ jobs:
           docker compose version
           mkdir -p "$HOME/.datahub/plugins" "$HOME/.datahub/search"
           # Throwaway values for this run only; auth is off in the quickstart.
+          # kafka-broker is named because the older quickstart files declare no
+          # dependency on it, so naming GMS alone leaves the upgrade job without Kafka.
           export DATAHUB_TOKEN_SERVICE_SALT="$(openssl rand -hex 16)"
           export DATAHUB_TOKEN_SERVICE_SIGNING_KEY="$(openssl rand -hex 32)"
           docker compose -p datahub \
             -f "$RUNNER_TEMP/datahub-quickstart.yml" \
             -f dag_tools_tests/datahub_server/loopback.override.yaml \
             --profile quickstart-backend \
-            up -d --wait --wait-timeout 900 datahub-gms-quickstart
+            up -d --wait --wait-timeout 900 kafka-broker datahub-gms-quickstart
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
