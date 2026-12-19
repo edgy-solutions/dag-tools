@@ -102,6 +102,8 @@ class TableSpec(BaseModel):
         description=(
             "Re-read this many days before the stored cursor. Date and datetime "
             "cursors only; checked against the reflected column at run time. "
+            "A date cursor needs whole days; a datetime cursor accepts a "
+            "fraction (it is counted in seconds). "
             "Needs ``cursor``."
         ),
     )

@@ -636,6 +636,32 @@ def test_lookback_on_an_integer_cursor_is_refused_naming_table_and_column(tmp_pa
     assert "lookback_days" in text and "'ev'" in text and "'n'" in text
 
 
+def test_a_fractional_look_back_on_a_date_column_is_refused_naming_table_and_column(tmp_path):
+    spec = TableSpec(primary_key="id", cursor="d", lookback_days=1.5)
+    h = Harness(tmp_path, {"ev": spec}, _rows()[:3])
+    with pytest.raises(Exception) as error:
+        h.run()
+    chain, text = error.value, ""
+    while chain is not None:
+        text += str(chain)
+        chain = chain.__cause__
+    assert "'ev'" in text and "'d'" in text and "whole number" in text
+
+
+def test_a_whole_float_look_back_on_a_date_column_is_accepted(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="d", lookback_days=1.0)}, _rows()[:3])
+    h.run()
+    h.run()
+    assert _count(h) == 3 + 2
+
+
+def test_a_fractional_look_back_on_a_datetime_column_is_accepted(tmp_path):
+    h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", lookback_days=1.5)}, _rows()[:3])
+    h.run()
+    h.run()
+    assert _count(h) == 3 + 2  # the start is May 1 12:00, so May 2 and 3 are read again
+
+
 @pytest.mark.parametrize("kwargs,hints,pipeline_wd", [
     ({}, {}, None),
     ({}, {"t": {"write_disposition": "append"}}, "merge"),
@@ -656,3 +682,71 @@ def test_cursor_cap_on_an_appending_table_is_refused(kwargs, hints, pipeline_wd)
 def test_cursor_cap_is_accepted_with_a_merge_or_a_window(hints, pipeline_wd, load):
     specs = {"t": TableSpec(primary_key="id", cursor="ts", cursor_cap="now", load=load)}
     assert "t" in build_incremental_settings(specs, hints, pipeline_wd)
+
+
+# ----------------------------------------- a load that fails after the delete
+
+
+@pytest.mark.parametrize("fresh_pipeline", [True, False], ids=["fresh-object", "same-object"])
+def test_a_load_that_fails_after_the_delete_is_repaired_by_the_next_run(tmp_path, fresh_pipeline):
+    import dag_tools.asset_wrappers.window_load as wl
+
+    rows = [(i, f"2024-05-{i:02d}", _ts(i), 0) for i in (1, 2, 3, 4, 5)]
+    h = Harness(tmp_path, {"ev": _window_spec(lookback_days=2)}, rows)
+    h.run()
+    assert h.ids() == [1, 2, 3, 4, 5]
+    h.sql("insert into ev values (6, '2024-05-06', '2024-05-06 00:00:00.000000', 0)")
+
+    events: List[str] = []
+    real_delete = wl._delete_window
+    wl._delete_window = lambda *a, **k: (events.append("delete"), real_delete(*a, **k))[1]
+
+    def failing_load(*args: Any, **kwargs: Any) -> None:
+        events.append("load-failed")
+        raise RuntimeError("load failed")
+
+    try:
+        # Run 1: extract succeeds, the delete fires, then the load raises.
+        h.pipeline.load = failing_load
+        with pytest.raises(RuntimeError, match="load failed"):
+            h.run()
+        assert events == ["delete", "load-failed"]
+        # The window (May 3 on) is deleted and nothing replaced it.
+        assert h.ids() == [1, 2]
+
+        # Run 2: the pending package loads first, with no delete; then the new window.
+        events.clear()
+        real_load = dlt.Pipeline.load
+
+        def recording_load(self, *args: Any, **kwargs: Any) -> Any:
+            events.append("load")
+            return real_load(self, *args, **kwargs)
+
+        dlt.Pipeline.load = recording_load
+        try:
+            if fresh_pipeline:
+                h.pipeline = h.new_pipeline("pd")  # same working folder, so same pending package
+            h.run()
+        finally:
+            dlt.Pipeline.load = real_load
+    finally:
+        wl._delete_window = real_delete
+    # dlt's run() loads a pending package INSTEAD of extracting what it was given, so
+    # run 2 is a plain load of run 1's package: no delete (its extract never armed one),
+    # no new extract, and run 1's rows (the window and row 6) arrive exactly once.
+    assert events == ["load"]
+    assert h.ids() == [1, 2, 3, 4, 5, 6]
+    assert _count(h) == 6
+
+    # Run 3 is the first run that reads the source again: its window is deleted and
+    # re-read as usual, and the table equals the source with no duplicates.
+    h.sql("delete from ev where id = 4")
+    events.clear()
+    wl._delete_window = lambda *a, **k: (events.append("delete"), real_delete(*a, **k))[1]
+    try:
+        h.run()
+    finally:
+        wl._delete_window = real_delete
+    assert events == ["delete"]
+    assert h.ids() == [1, 2, 3, 5, 6]
+    assert _count(h) == 5

@@ -11,8 +11,10 @@ dlt pipeline and has no Dagster import, so the asset and the dev loop share it.
   (:func:`lookback_adapter`), because dlt counts ``lag`` in seconds for a
   datetime and in days for a date.
 * ``load: window`` deletes the destination rows of the window between the
-  normalize and load steps (:func:`window_run`), so the window is missing for
-  the length of the load step only.
+  normalize and load steps (:func:`window_run`). The window is missing for the
+  length of the load step when the load succeeds; when the load fails after the
+  delete, it stays missing until a later run loads (the pending package loads
+  first, with no delete, then the new window).
 """
 from __future__ import annotations
 
@@ -293,6 +295,11 @@ def window_run(
 
     With no cap and no window setting this does nothing at all.
 
+    The window's rows are missing from the delete until the load finishes. If
+    the load raises after the delete ran, they stay missing until a later run
+    loads: that run loads the pending package first (no delete, its extract
+    did not arm one), then its own window.
+
     The delete is armed by the FIRST ``extract`` of the pipeline finishing, and
     fires on the next ``load``. A second run on the same pipeline object (a run
     record, say) therefore never deletes, and neither does one whose own
@@ -389,6 +396,12 @@ def window_adapter(
         if isinstance(ctype, sa.DateTime):
             lag = spec.lookback_days * SECONDS_PER_DAY
         elif isinstance(ctype, sa.Date):
+            if float(spec.lookback_days) != int(spec.lookback_days):
+                raise WindowLoadError(
+                    f"table {table.name!r}: lookback_days is {spec.lookback_days!r} but column "
+                    f"{spec.cursor!r} is a date, which moves in whole days; use a whole number "
+                    "of days, or a datetime cursor for a fraction."
+                )
             lag = spec.lookback_days
         else:
             raise WindowLoadError(
