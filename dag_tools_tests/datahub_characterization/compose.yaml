@@ -18,8 +18,24 @@ services:
       timeout: 3s
       retries: 60
 
+  mssql:
+    profiles: ["mssql"]
+    image: mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04
+    ports: ["127.0.0.1:51433:1433"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: Char-pass-1
+    volumes:
+      - ./fixtures/mssql_seed.sql:/seed/seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Char-pass-1 -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 80
+
   clickhouse:
-    profiles: ["postgres"]
+    profiles: ["postgres", "mssql"]
     image: clickhouse/clickhouse-server:25.8
     ports: ["127.0.0.1:58123:8123", "127.0.0.1:59000:9000"]
     environment:

@@ -115,6 +115,43 @@ def _postgres_project(root: Path) -> Path:
     return defs
 
 
+def _new_defs(root: Path) -> Path:
+    pkg = "char_" + uuid.uuid4().hex[:8]
+    defs = root / pkg / "defs"
+    defs.mkdir(parents=True)
+    (root / pkg / "__init__.py").write_text("")
+    (defs / "__init__.py").write_text("")
+    return defs
+
+
+def _mssql_project(root: Path) -> Path:
+    """A defs folder as a deployment writes it: dlt SQL Server -> ClickHouse, lineage."""
+    defs = _new_defs(root)
+    _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
+        "source_config": {
+            "type": "sql_database", "drivername": "mssql+pyodbc",
+            "host": "127.0.0.1", "port": 51433, "username": "sa", "password": "Char-pass-1",
+            "database": "char_ms", "schema": "yard",
+            "driver": "ODBC Driver 18 for SQL Server", "TrustServerCertificate": "yes",
+        },
+        "dest_config": {
+            "type": "clickhouse", "drivername": "clickhouse",
+            "host": "127.0.0.1", "port": 59000, "http_port": 58123, "secure": 0,
+            "username": "char", "password": "char", "database": "char_wh",
+            "destination": {},
+        },
+        "pipelines": {"yard_landing": {"sources": ["cranes", "GateLogs"], "dest_schema": "yard"}},
+    })
+    _component_yaml(defs / "c_lineage", "dag_tools.components.datahub_lineage.DatahubLineageComponent", {
+        "datahub_config": {"server": GMS},
+        "default_status": "RUNNING",
+    })
+    return defs
+
+
+PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project}
+
+
 def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     import dagster as dg
     from dagster.components import build_component_defs
@@ -271,7 +308,7 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     from dag_tools_tests.datahub_characterization import harness
 
     harness.require_loopback(GMS)
-    assert JOB in ("postgres",), f"unknown job {JOB!r}"
+    assert JOB in PROJECTS, f"unknown job {JOB!r}"
 
     empty, _, _ = _settled()
     assert not empty["datasets"], (
@@ -279,7 +316,7 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         + ", ".join(d["urn"] for d in empty["datasets"][:10])
     )
 
-    defs_dir = _postgres_project(tmp_path)
+    defs_dir = PROJECTS[JOB](tmp_path)
     publish = _publish_with_dag_tools(defs_dir, monkeypatch)
     # Every dataset the sensor sent, or named in its jobs' lineage, must be indexed before
     # the baseline is taken.

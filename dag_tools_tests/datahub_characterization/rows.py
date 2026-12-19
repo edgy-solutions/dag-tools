@@ -33,6 +33,16 @@ CLICKHOUSE_BASE: Dict[str, Any] = {
     "profiling": {"enabled": False},
 }
 
+MSSQL_BASE: Dict[str, Any] = {
+    "host_port": "127.0.0.1:51433",
+    "database": "char_ms",
+    "username": "sa",
+    "password": "Char-pass-1",
+    "schema_pattern": {"allow": ["^yard$"]},
+    "include_views": False,
+    "profiling": {"enabled": False},
+}
+
 # The variants. "defaults" writes nothing beyond the connection.
 # Not expressible, so not here: leaving the database out of a Postgres URN
 # (the source always names it).
@@ -49,6 +59,11 @@ JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     # chain, and ClickHouse is the destination side of every split.
     "postgres": [
         ("postgres", POSTGRES_BASE, COMMON_ROWS),
+        ("clickhouse", CLICKHOUSE_BASE, COMMON_ROWS),
+    ],
+    # SQL Server -> dlt -> ClickHouse; dbt is covered by the postgres job.
+    "mssql": [
+        ("mssql", MSSQL_BASE, COMMON_ROWS),
         ("clickhouse", CLICKHOUSE_BASE, COMMON_ROWS),
     ],
 }
