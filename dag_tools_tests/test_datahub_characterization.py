@@ -127,11 +127,13 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     instance = dg.DagsterInstance.ephemeral()
     # First tick: a run-status sensor with no cursor only sets its cursor.
-    first = dg.build_sensor_context(instance=instance)
+    # definitions: the plugin's multi-asset sensor needs the repository; repository_name stays
+    # None, which is how a run-status sensor matches a run from execute_in_process.
+    first = dg.build_sensor_context(instance=instance, definitions=defs)
     sensor(first)
     job = defs.resolve_implicit_global_asset_job_def()
     result = job.execute_in_process(instance=instance, raise_on_error=False)
-    second = dg.build_sensor_context(instance=instance, cursor=first.cursor)
+    second = dg.build_sensor_context(instance=instance, cursor=first.cursor, definitions=defs)
     sensor(second)
 
     keys = sorted("/".join(k.path) for k in defs.resolve_asset_graph().get_all_asset_keys())
