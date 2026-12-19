@@ -48,6 +48,8 @@ SUPERSET_BASE: Dict[str, Any] = {
     "username": "char",
     "password": "char",
     "provider": "db",
+    # Off by default, and then no Superset dataset (nor its upstream) is emitted at all.
+    "ingest_datasets": True,
 }
 
 # The variants. "defaults" writes nothing beyond the connection.

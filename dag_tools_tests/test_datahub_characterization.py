@@ -196,6 +196,10 @@ def _superset_objects() -> None:
                                   "parents": ["ROOT_ID", "GRID_ID", "ROW-1"],
                                   "meta": {"chartId": c, "width": 6, "height": 50}}
     call("PUT", f"dashboard/{dashboard}", {"position_json": json.dumps(position)})
+    stored = s.get(f"{SUPERSET}/api/v1/dashboard/{dashboard}", timeout=120)
+    stored.raise_for_status()
+    if not all(f"CHART-{c}" in (stored.json()["result"].get("position_json") or "") for c in charts):
+        pytest.fail(f"Superset did not keep the dashboard layout: {stored.text[:2000]}", pytrace=False)
 
 
 PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project}
