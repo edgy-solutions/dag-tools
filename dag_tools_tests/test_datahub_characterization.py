@@ -125,6 +125,7 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert len(sensors) == 1, f"expected the lineage component's one sensor, got {[s.name for s in sensors]}"
     sensor = sensors[0]
 
+    sent = _spy_on_the_emitter(monkeypatch)
     instance = dg.DagsterInstance.ephemeral()
     # First tick: a run-status sensor with no cursor only sets its cursor.
     # definitions: the plugin's multi-asset sensor needs the repository; repository_name stays
@@ -144,7 +145,39 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
         pytest.fail("dag-tools' run failed before anything could be recorded:\n" + "\n".join(lines),
                     pytrace=False)
     failed = sorted(e.step_key or "" for e in failures)
-    return {"dagster_assets": keys, "run_success": result.success, "failed_steps": failed}
+    datasets = sorted(u for u in sent if u.startswith("urn:li:dataset:"))
+    # Other entities by type only: run-instance URNs carry a run id and differ every run.
+    others = sorted({u.split(":")[2] for u in sent if not u.startswith("urn:li:dataset:")})
+    return {"dagster_assets": keys, "run_success": result.success, "failed_steps": failed,
+            "sensor_emitted_datasets": datasets, "sensor_emitted_other_types": others}
+
+
+def _spy_on_the_emitter(monkeypatch: pytest.MonkeyPatch) -> set:
+    """Records the entity URNs the lineage sensor hands DataHub's emitter, and passes every
+    call through unchanged. The dbt component's own `datahub ingest` runs in a subprocess,
+    so it is not seen here."""
+    from datahub.emitter.rest_emitter import DataHubRestEmitter
+
+    sent: set = set()
+
+    def note(item: Any) -> None:
+        urn = getattr(item, "entityUrn", None) or getattr(getattr(item, "proposedSnapshot", None), "urn", None)
+        if isinstance(urn, str):
+            sent.add(urn)
+
+    def wrap(name: str) -> None:
+        original = getattr(DataHubRestEmitter, name)
+
+        def passthrough(self: Any, item: Any, *args: Any, **kwargs: Any) -> Any:
+            for one in (item if name == "emit_mcps" else [item]):
+                note(one)
+            return original(self, item, *args, **kwargs)
+
+        monkeypatch.setattr(DataHubRestEmitter, name, passthrough)
+
+    for name in ("emit_mcp", "emit_mce", "emit_mcps"):
+        wrap(name)
+    return sent
 
 
 # --- reading DataHub -------------------------------------------------------------
@@ -154,7 +187,7 @@ def _reader() -> Any:
     return GraphQLReader(GMS, None, max_rps=20.0)
 
 
-def _settled() -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def _settled(present: Any = (), absent: Any = ()) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
     from dag_tools.datahub_audit.audit import read_catalog
     from dag_tools_tests.datahub_characterization import harness
 
@@ -165,8 +198,8 @@ def _settled() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         last["records"] = harness.records_by_urn(res)
         return harness.observe(res)
 
-    obs = harness.settle(read)
-    return obs, last["records"]
+    obs, info = harness.settle_on(read, present=present, absent=absent)
+    return obs, last["records"], info
 
 
 # --- recipes -----------------------------------------------------------------------
@@ -193,13 +226,16 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
             # Then into DataHub: what that does to the catalog dag-tools published.
             recipe = harness.write_recipe(work / f"{run_id}.json", doc)
             harness.run_cli(harness.ingest_command(cli, recipe), env, log)
-            after, after_records = _settled()
+            after, after_records, settled = _settled(present=emitted)
             row = harness.delta(baseline, after, after_records, base_records)
+            row["settled"] = settled
             row["emitted"] = {u: ("also published by dag-tools" if u in base_records else "recipe only")
                               for u in emitted}
             harness.run_cli(harness.rollback_command(cli, run_id), env, log)
-            rolled, rolled_records = _settled()
+            recipe_only = [u for u in emitted if u not in base_records]
+            rolled, rolled_records, rolled_settled = _settled(absent=recipe_only)
             row["after_rollback"] = harness.delta(baseline, rolled, rolled_records, base_records)
+            row["after_rollback"]["settled"] = rolled_settled
             row["settings"] = settings
             per_row[name] = row
         out[source_type] = per_row
@@ -212,7 +248,7 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     harness.require_loopback(GMS)
     assert JOB in ("postgres",), f"unknown job {JOB!r}"
 
-    empty, _ = _settled()
+    empty, _, _ = _settled()
     assert not empty["datasets"], (
         "the DataHub is not empty before dag-tools publishes; a characterization needs a fresh one: "
         + ", ".join(d["urn"] for d in empty["datasets"][:10])
@@ -220,14 +256,15 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     defs_dir = _postgres_project(tmp_path)
     publish = _publish_with_dag_tools(defs_dir, monkeypatch)
-    baseline, base_records = _settled()
+    # The sensor's datasets must be indexed before the baseline is taken.
+    baseline, base_records, base_settled = _settled(present=publish["sensor_emitted_datasets"])
 
     observed: Dict[str, Any] = {
         "job": JOB,
         "server": SERVER_TAG,
         "client": _client_version(sys.executable),
         "recipe_client": _client_version(str(_recipe_cli().parent / "python")),
-        "dagtools": {**publish, **baseline},
+        "dagtools": {**publish, **baseline, "settled": base_settled},
         "recipes": _run_rows(tmp_path, baseline, base_records),
     }
 

@@ -1,7 +1,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -234,3 +234,42 @@ def test_emitted_dataset_urns_counts_entities_not_upstreams(tmp_path):
     path = tmp_path / "sink.json"
     path.write_text(json.dumps(events))
     assert h.emitted_dataset_urns(path) == sorted([a, b])
+
+
+def _obs(*urns: str, removed: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    return {"datasets": [{"urn": u, "described": True, "removed": u in removed} for u in urns],
+            "edges": []}
+
+
+def test_settle_on_waits_for_the_present_urns_past_equal_stale_reads():
+    clock = Clock()
+    seq = iter([_obs(), _obs(), _obs(), _obs("a"), _obs("a"), _obs("a"), _obs("a")])
+    obs, info = h.settle_on(lambda: next(seq), present=["a"], sleep=clock.sleep, clock=clock)
+    assert obs == _obs("a") and info == {"timed_out": False, "missing": [], "lingering": []}
+
+
+def test_settle_on_waits_for_absent_urns_to_go_and_counts_removed_as_gone():
+    clock = Clock()
+    seq = iter([_obs("a", "b"), _obs("a", "b", removed=("b",)), _obs("a"), _obs("a"), _obs("a")])
+    obs, info = h.settle_on(lambda: next(seq), absent=["b"], sleep=clock.sleep, clock=clock)
+    assert h.live_urns(obs) == {"a"} and not info["timed_out"]
+
+
+def test_settle_on_needs_stable_equal_reads():
+    clock = Clock()
+    calls: List[int] = []
+
+    def read():
+        calls.append(1)
+        return _obs("a")
+
+    h.settle_on(read, present=["a"], stable=3, sleep=clock.sleep, clock=clock)
+    assert len(calls) == 3
+
+
+def test_settle_on_cap_returns_what_it_saw_and_says_so():
+    clock = Clock()
+    obs, info = h.settle_on(lambda: _obs("x", "b"), present=["a"], absent=["b"],
+                            interval=5.0, cap=30.0, sleep=clock.sleep, clock=clock)
+    assert obs == _obs("x", "b")
+    assert info == {"timed_out": True, "missing": ["a"], "lingering": ["b"]}

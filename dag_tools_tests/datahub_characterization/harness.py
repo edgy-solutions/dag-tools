@@ -11,7 +11,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from dag_tools.datahub_audit.audit import DatasetRecord, ReadResult, audit
@@ -116,6 +116,39 @@ def settle(read: Callable[[], Dict[str, Any]], interval: float = 3.0, cap: float
                                f"{len(prev.get('datasets', []))} and {len(cur.get('datasets', []))} datasets, "
                                f"{len(prev.get('edges', []))} and {len(cur.get('edges', []))} edges")
         prev = cur
+
+
+def live_urns(obs: Dict[str, Any]) -> Set[str]:
+    """The dataset URNs an observation holds that are not marked removed."""
+    return {d["urn"] for d in obs.get("datasets", []) if not d.get("removed")}
+
+
+def settle_on(read: Callable[[], Dict[str, Any]], present: Iterable[str] = (),
+              absent: Iterable[str] = (), interval: float = 5.0, cap: float = 180.0,
+              stable: int = 3, sleep: Callable[[float], None] = time.sleep,
+              clock: Callable[[], float] = time.monotonic) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Reads until every URN in `present` is live, none in `absent` is, and `stable` reads
+    in a row are equal. Search indexing lags a write, so equal reads alone can be the old
+    state. At the cap it returns the last read; the info says so and names what was
+    missing or lingering, which then shows in the recording instead of failing here."""
+    want, gone = set(present), set(absent)
+    start = clock()
+    prev: Optional[str] = None
+    streak = 0
+    while True:
+        cur = read()
+        live = live_urns(cur)
+        met = want <= live and not (gone & live)
+        key = canonical(cur)
+        streak = (streak + 1 if key == prev else 1) if met else 0
+        prev = key
+        info = {"timed_out": False, "missing": sorted(want - live), "lingering": sorted(gone & live)}
+        if streak >= stable:
+            return cur, info
+        if clock() - start >= cap:
+            info["timed_out"] = True
+            return cur, info
+        sleep(interval)
 
 
 def recipe_document(source_type: str, source_config: Dict[str, Any], server: str,
