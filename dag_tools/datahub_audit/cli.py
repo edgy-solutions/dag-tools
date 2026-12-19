@@ -49,12 +49,22 @@ def audit_urns(
     platform: Optional[List[str]] = typer.Option(None, "--platform", help="Scope to a platform; repeatable."),
     domain: Optional[List[str]] = typer.Option(None, "--domain", help="Scope to a domain URN; repeatable."),
     page_size: int = typer.Option(50, "--page-size", min=1, max=500),
+    edge_count: int = typer.Option(
+        1000, "--edge-count", min=1, max=10000,
+        help="Upstream edges read per dataset; a dataset with more is counted as cut short, and exit is 1.",
+    ),
+    max_pages: int = typer.Option(
+        10000, "--max-pages", min=1,
+        help="Hard limit on pages read; reaching it with more to read is exit 2 and no report.",
+    ),
     max_rps: float = typer.Option(2.0, "--max-rps", help="Requests per second; greater than 0."),
     label: str = typer.Option("unlabelled", "--label", help="Stored in the report."),
 ) -> None:
     """Report datasets one platform names several ways, and lineage edges ending at stubs.
 
-    Read-only. Describes and judges nothing. Exit 0: no findings; 1: findings; 2: could not read.
+    Read-only. Describes and judges nothing. Exit 0: no findings and a complete read;
+    1: findings, or lineage cut short at --edge-count (the report lists what was skipped);
+    2: could not read, including paging that does not advance or reaches --max-pages.
     """
     if max_rps <= 0:
         typer.echo("error: --max-rps must be greater than 0", err=True)
@@ -69,11 +79,12 @@ def audit_urns(
     try:
         reader = GraphQLReader(server, token, path=graphql_path, max_rps=max_rps)
         result = read_catalog(
-            reader, page_size=page_size,
+            reader, page_size=page_size, edge_count=edge_count, max_pages=max_pages,
             platforms=set(platform) if platform else None,
             domains=set(domain) if domain else None,
         )
-        report = audit(result.records, result.edges, result.extra_records, result.warnings)
+        report = audit(result.records, result.edges, result.extra_records, result.warnings,
+                       result.truncated_lineage)
     except (ReadError, ValueError) as exc:
         typer.echo(f"error: could not read the catalog: {exc}", err=True)
         raise typer.Exit(2)
@@ -81,9 +92,11 @@ def audit_urns(
     c = report.counts()
     typer.echo(
         f"datasets={c['datasets_read']} edges={c['edges_read']} "
-        f"split_groups={c['split_groups']} dead_end_edges={c['dead_end_edges']} out={out}"
+        f"split_groups={c['split_groups']} dead_end_edges={c['dead_end_edges']} "
+        f"warnings={c['warnings']} lineage_cut_short={c['lineage_cut_short']} "
+        f"upstream_edges_skipped={c['upstream_edges_skipped']} out={out}"
     )
-    raise typer.Exit(1 if report.has_findings else 0)
+    raise typer.Exit(0 if report.is_clean else 1)
 
 
 @datahub_app.command("compare-urns")

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dag_tools.datahub_audit import queries
-from dag_tools.datahub_audit.client import GraphQLReader
+from dag_tools.datahub_audit.client import GraphQLReader, ReadError
 from dag_tools.datahub_audit.normalize import differences, group_key, normalized_name
 
 SCHEMA_VERSION = 1
@@ -33,6 +33,7 @@ class ReadResult:
     edges: List[Tuple[str, str]]
     extra_records: List[DatasetRecord]
     warnings: List[str]
+    truncated_lineage: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -43,12 +44,19 @@ class AuditReport:
     edges_read: int
     warnings: List[str]
     out_of_scope_endpoints: int = 0
+    truncated_lineage: List[Dict[str, Any]] = field(default_factory=list)
     datasets: List[Dict[str, Any]] = field(default_factory=list)
     edges: List[List[str]] = field(default_factory=list)
 
     @property
     def has_findings(self) -> bool:
         return bool(self.split_groups or self.dead_end_edges)
+
+    @property
+    def is_clean(self) -> bool:
+        """No findings and a complete read: a warning (such as truncated lineage) means
+        a dead end past the cap would not have been seen."""
+        return not (self.has_findings or self.warnings or self.truncated_lineage)
 
     def counts(self) -> Dict[str, int]:
         return {
@@ -57,6 +65,10 @@ class AuditReport:
             "split_groups": len(self.split_groups),
             "dead_end_edges": len(self.dead_end_edges),
             "out_of_scope_endpoints": self.out_of_scope_endpoints,
+            "warnings": len(self.warnings),
+            "lineage_cut_short": len(self.truncated_lineage),
+            "upstream_edges_skipped": sum(
+                t["upstream_total"] - t["read"] for t in self.truncated_lineage),
         }
 
     def to_dict(
@@ -69,6 +81,7 @@ class AuditReport:
             "scope": {"platforms": sorted(platforms or []), "domains": sorted(domains or [])},
             "counts": self.counts(),
             "warnings": self.warnings,
+            "truncated_lineage": self.truncated_lineage,
             "datasets": self.datasets,
             "edges": self.edges,
             "split_groups": self.split_groups,
@@ -106,6 +119,7 @@ def read_catalog(
     edge_count: int = 1000,
     platforms: Optional[Set[str]] = None,
     domains: Optional[Set[str]] = None,
+    max_pages: int = 10000,
 ) -> ReadResult:
     records: List[DatasetRecord] = []
     seen: Set[str] = set()
@@ -120,6 +134,9 @@ def read_catalog(
     if domains:
         clause.append({"field": "domains", "values": sorted(domains)})
     or_filters = [{"and": clause}] if clause else None
+    truncated: List[Dict[str, Any]] = []
+    scroll_ids_used: Set[str] = set()
+    pages_read = 0
     while True:
         data = reader.read(
             queries.SCROLL_DATASETS,
@@ -127,6 +144,8 @@ def read_catalog(
              "orFilters": or_filters},
         )
         page = data.get("scrollAcrossEntities") or {}
+        pages_read += 1
+        seen_before = len(seen)
         for hit in page.get("searchResults") or []:
             node = (hit or {}).get("entity") or {}
             urn = node.get("urn")
@@ -146,15 +165,28 @@ def read_catalog(
             total = lineage.get("total") or 0
             if total > edge_count:
                 warnings.append(f"edges truncated for {urn}: {total} upstream, read {edge_count}")
+                truncated.append({"urn": urn, "upstream_total": total, "read": edge_count})
             records.append(rec)
         scroll_id = page.get("nextScrollId")
         if not scroll_id:
             break
+        # A server that hands back a used scroll id, or a page with nothing new, would
+        # keep the reader going for ever: stop rather than loop.
+        if scroll_id in scroll_ids_used:
+            raise ReadError("the server returned a scroll id already used; stopped paging")
+        if len(seen) == seen_before:
+            raise ReadError("a page added no new dataset but named a next page; stopped paging")
+        scroll_ids_used.add(scroll_id)
+        if pages_read >= max_pages:
+            raise ReadError(
+                f"stopped at the page limit ({max_pages} pages, --max-pages) with more to read; "
+                "narrow the scope with --platform or --domain, or raise --max-pages"
+            )
     extra: List[DatasetRecord] = list(filtered)
     for urn in sorted({e for pair in edges for e in pair} - seen):
         data = reader.read(queries.GET_DATASET, {"urn": urn})
         extra.append(_record(urn, data.get("dataset")))
-    return ReadResult(records, edges, extra, warnings)
+    return ReadResult(records, edges, extra, warnings, truncated)
 
 
 def _entry(r: DatasetRecord) -> Dict[str, Any]:
@@ -167,6 +199,7 @@ def audit(
     edges: List[Tuple[str, str]],
     extra_records: List[DatasetRecord],
     warnings: Optional[List[str]] = None,
+    truncated_lineage: Optional[List[Dict[str, Any]]] = None,
 ) -> AuditReport:
     everyone = {r.urn: r for r in [*records, *extra_records]}
     groups: Dict[Tuple[str, str], List[DatasetRecord]] = {}
@@ -215,4 +248,5 @@ def audit(
         split, dead, len(records), len(edges), list(warnings or []),
         out_of_scope_endpoints=len(extra_records), datasets=datasets,
         edges=[[u, d] for u, d in edges],
+        truncated_lineage=list(truncated_lineage or []),
     )

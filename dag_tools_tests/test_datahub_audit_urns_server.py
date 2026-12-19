@@ -2,7 +2,7 @@
 
 Skips unless DAGTOOLS_E2E_DATAHUB_AUDIT=1. The GMS must be on loopback.
 Bring one up as .github/workflows/datahub-servers.yml does: DataHub's quickstart
-compose at the tag, plus dag_tools_tests/datahub_server/loopback.override.yaml.
+compose at the tag, plus the matching override in dag_tools_tests/datahub_server/.
 """
 from __future__ import annotations
 

@@ -510,3 +510,76 @@ def test_a_redirect_is_refused_and_the_token_never_reaches_its_target():
         for srv in (target, redirector):
             srv.shutdown()
             srv.server_close()
+
+
+# ---- truncated lineage and paging that does not advance (gov READ at c7c47a96) ----
+
+
+def test_lineage_at_exactly_the_cap_is_not_truncated():
+    n = node("postgres", "shop.public.orders", upstream=[urn("postgres", "shop.public.x")], total=1)
+    res = read_catalog(GraphQLReader(SERVER, None, transport=Fake([page([n])], {})), edge_count=1)
+    assert res.warnings == []
+
+
+def test_cli_truncated_lineage_exits_1_and_counts_the_warning(monkeypatch, tmp_path):
+    up = node("postgres", "shop.public.x")
+    n = node("postgres", "shop.public.orders", upstream=[up["urn"]], total=5)
+    fake = Fake([page([n])], {up["urn"]: up})
+    _patch(monkeypatch, fake)
+    res, out = _audit(tmp_path, "--edge-count", "1")
+    assert res.exit_code == 1, res.output
+    assert ("split_groups=0 dead_end_edges=0 warnings=1 lineage_cut_short=1 "
+            "upstream_edges_skipped=4") in res.output
+    assert "orders" not in res.output.replace(str(out), "")
+    assert fake.calls[0]["req"]["variables"]["edgeCount"] == 1
+    rep = json.loads(out.read_text())
+    assert rep["counts"]["warnings"] == 1 and rep["counts"]["upstream_edges_skipped"] == 4
+    assert rep["truncated_lineage"] == [{"urn": n["urn"], "upstream_total": 5, "read": 1}]
+
+
+def test_cli_clean_line_says_no_warnings(monkeypatch, tmp_path):
+    _patch(monkeypatch, Fake([page([node("postgres", "shop.public.orders")])]))
+    res, _ = _audit(tmp_path)
+    assert res.exit_code == 0 and "warnings=0 lineage_cut_short=0 upstream_edges_skipped=0" in res.output
+
+
+def test_a_scroll_id_handed_back_twice_stops_paging():
+    pages = [page([node("postgres", "a.b.one")], "s1"), page([node("postgres", "a.b.two")], "s1")]
+    with pytest.raises(ReadError, match="scroll id already used"):
+        read_catalog(GraphQLReader(SERVER, None, transport=Fake(pages)), page_size=1)
+
+
+def test_a_page_with_nothing_new_that_names_a_next_page_stops_paging():
+    one = node("postgres", "a.b.one")
+    pages = [page([one], "s1"), page([one], "s2")]
+    with pytest.raises(ReadError, match="added no new dataset"):
+        read_catalog(GraphQLReader(SERVER, None, transport=Fake(pages)), page_size=1)
+
+
+def test_cli_paging_that_does_not_advance_exits_2_and_writes_nothing(monkeypatch, tmp_path):
+    pages = [page([node("postgres", "a.b.one")], "s1"), page([node("postgres", "a.b.two")], "s1")]
+    _patch(monkeypatch, Fake(pages))
+    res, out = _audit(tmp_path, "--page-size", "1")
+    assert res.exit_code == 2 and not out.exists()
+
+
+def _pages(count: int) -> List[Dict[str, Any]]:
+    return [page([node("postgres", f"a.b.t{i}")], f"s{i}" if i < count - 1 else None)
+            for i in range(count)]
+
+
+def test_the_page_limit_stops_with_more_to_read():
+    with pytest.raises(ReadError, match="page limit .*--max-pages"):
+        read_catalog(GraphQLReader(SERVER, None, transport=Fake(_pages(3))), page_size=1, max_pages=2)
+
+
+def test_a_catalog_that_ends_at_the_page_limit_is_read_whole():
+    res = read_catalog(GraphQLReader(SERVER, None, transport=Fake(_pages(2))), page_size=1, max_pages=2)
+    assert len(res.records) == 2
+
+
+def test_cli_page_limit_exits_2_with_a_clear_error_and_writes_nothing(monkeypatch, tmp_path):
+    _patch(monkeypatch, Fake(_pages(3)))
+    res, out = _audit(tmp_path, "--page-size", "1", "--max-pages", "1")
+    assert res.exit_code == 2 and not out.exists()
+    assert "--max-pages" in res.output and "--platform or --domain" in res.output
