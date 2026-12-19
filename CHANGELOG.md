@@ -10,6 +10,49 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Summary
+
+- **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
+- **Exports:** none added or removed.
+- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried.
+- **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
+  (both default false), and `table_config.<table>.heal` (`TableSpec.heal`, default `None`, follows the pipeline).
+- **Who is affected:** pipelines WITH a `heal:` block fail the run, before loading anything, when the table check
+  cannot be made (state restore, existence check or emptiness probe fails, or the destination has no SQL client).
+  The error names the pipeline, the resources and the check, and says how to turn healing off. Pipelines without a
+  `heal:` block are unchanged and nothing is queried.
+
+### Added
+
+- A pipeline's `heal:` block repairs a destination table dropped or emptied outside dlt. dlt skips its table checks
+  when the stored schema hash is unchanged, so a dropped table was not recreated and later loads failed, and an emptied
+  table kept its stored cursor, so only rows after it were loaded again. With `missing_tables: true`, a resource with a
+  missing table (root or nested) is dropped the dlt way (`pipeline_drop`: tables, resource state, stored schema) before
+  the run and reloaded in full. With `empty_tables: true`, so is a resource whose root table is empty and which holds a
+  stored cursor. Only the affected resources are touched. The check runs only when the pipeline has stored state, so a
+  first run needs nothing. With healing on, a missing or emptied table is always reloaded in full, under `merge`,
+  `append` and `replace` alike: the resource's tables, stored cursor and schema entries go, so dlt never recreates the
+  table holding only the new rows. Without `heal`, dlt's own behaviour is unchanged.
+  Fail-closed: if a check cannot be made, the run fails before loading (any write disposition). To turn healing off,
+  remove the pipeline's `heal:` block, or set `table_config.<table>.heal: false`, which leaves that resource out of
+  the checks and drops. `heal: false` on a table when the pipeline has no `heal:` block is refused at load.
+  Each materialization carries `healed: {table: missing|empty}`. It applies to every source kind, because it runs around
+  the kind's `execute`.
+- **Not verified by anyone** against a real ClickHouse server: the existence check (`get_storage_tables`), the
+  `EXISTS` emptiness probe and the drop were run on DuckDB only.
+- **Known limits:**
+  - The systemlink backfill pipeline (`<name>_backfill`) is not healed in this change; to follow in a separate change.
+  - Paths that build or run a dlt pipeline without `instantiate_assets` / `DltRunnable.run` are not healed, and are
+    neither wired nor refused: `dag_tools.components.otel_api_sync.component:OtelApiSyncComponent._build_extraction_assets`
+    (own `dlt.pipeline` and `dlt_assets_with_io_managers`). `restate_dlt_sync.component:RestateDltSyncComponent.build_defs`
+    and `restate_api_sync.component:RestateApiSyncComponent.build_defs` use `create_dlt_assets` and are covered.
+    The Restate handlers build no dlt pipeline.
+  - Not checked locally on the Dagster floor (1.10.19); the materialization metadata uses `MaterializeResult._replace`,
+    present in 1.6.6, 1.11.3 and 1.12.18. CI's floor job settles it.
+
+
 ## 0.25.3 — 2026-12-17
 
 Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
