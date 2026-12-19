@@ -79,8 +79,8 @@ def require_lightweight_delete(client: Any) -> str:
                 f"before it is done. Set it to 1 or more for this user, or use "
                 f"window_delete: mutation."
             )
-    # Below 24.5 no settings are read: ClickHouse v24.3.1.2672-lts,
-    # src/Interpreters/InterpreterDeleteQuery.cpp, forces
+    # Below 24.5 no settings are read: before ClickHouse PR #62195,
+    # src/Interpreters/InterpreterDeleteQuery.cpp forces
     # ``mutations_sync = 2`` ("Lightweight delete is always synchronous").
     return version
 
