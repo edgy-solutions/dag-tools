@@ -26,6 +26,7 @@ from dagster import (
     define_asset_job,
 )
 from dagster_dlt.translator import DagsterDltTranslator, DltResourceTranslatorData
+from dag_tools.asset_wrappers.dlt_heal import HealSettings
 from dag_tools.components.datahub_lineage import get_datahub_metadata
 
 
@@ -84,6 +85,15 @@ class TableSpec(BaseModel):
             "Starting cursor value. Left unset the first run is unbounded, "
             "which is the full initial load a follow-on incremental source "
             "wants anyway."
+        ),
+    )
+    heal: Optional[bool] = PydanticField(
+        default=None,
+        description=(
+            "Per-table opt-out from the pipeline's `heal:` block. `false` leaves this table's "
+            "resource out of the destination check and out of any drop. Unset follows the "
+            "pipeline block. `false` on a pipeline with no `heal:` block is refused at load, "
+            "because it would do nothing."
         ),
     )
     history: Optional[Literal["scd2"]] = PydanticField(
@@ -199,6 +209,20 @@ def build_incremental_settings(
                 f"load: window."
             )
     return settings
+
+
+def heal_exclusions(
+    pipeline_key: str, table_config: Dict[str, TableSpec], heal: Any
+) -> List[str]:
+    """The tables opted out of healing, refusing an opt-out the pipeline has nothing to opt out of."""
+    off = sorted(t for t, spec in table_config.items() if spec.heal is False)
+    if off and heal is None:
+        raise ValueError(
+            f"pipeline '{pipeline_key}': table_config sets heal: false for {off}, but the "
+            f"pipeline has no `heal:` block, so the setting would do nothing. Remove it, "
+            f"or add the pipeline's `heal:` block."
+        )
+    return off
 
 
 def build_table_hints(
@@ -346,6 +370,19 @@ class DltAssetGroupConfig(BaseModel):
             "        resources:\n"
             "          requests: {cpu: '2000m', memory: '8Gi'}\n"
             "          limits:   {cpu: '4000m', memory: '16Gi'}"
+        ),
+    )
+    heal_excluded: List[str] = PydanticField(
+        default_factory=list,
+        description="Tables whose `table_config.<table>.heal` is false: left out of healing. Set from `table_config`, not written in YAML.",
+    )
+    heal: Optional[HealSettings] = PydanticField(
+        default=None,
+        description=(
+            "Pipeline-level `heal:` block. With `missing_tables` a resource whose destination table "
+            "was dropped outside dlt is dropped the dlt way before the run and reloaded in full; "
+            "with `empty_tables` the same for an emptied table that holds a stored cursor. "
+            "Unset (the default) checks nothing and queries nothing."
         ),
     )
     ingest_runs: bool = PydanticField(

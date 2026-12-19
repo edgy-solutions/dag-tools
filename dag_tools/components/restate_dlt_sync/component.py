@@ -30,6 +30,7 @@ from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
 from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig
 
 from .config import ControlTableSpec, MeiTableSpec, TableSpec
+from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
 # Lifted to the shared dlt factory; re-exported because dlt_dev.loader and
 # downstream repos import it from here.
 from dag_tools.asset_wrappers.dlt_assets_factory import (  # noqa: F401
@@ -494,6 +495,9 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
 
             pydantic_config = DltAssetGroupConfig(
                 name=pipeline_attrs.pop("name", pipeline_key),
+                heal_excluded=heal_exclusions(
+                    pipeline_key, table_config, pipeline_attrs.get("heal")
+                ),
                 **pipeline_attrs
             )
 

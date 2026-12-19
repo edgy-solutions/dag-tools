@@ -142,6 +142,9 @@ def build_runnables_from_defs(
         )
         if incremental:
             attrs["incremental_settings"] = incremental
+        from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
+
+        attrs["heal_excluded"] = heal_exclusions(pipeline, specs, attrs.get("heal"))
 
     # row_filters reach the source through the query callback, exactly as in
     # the component. Resolved by the SAME function, so a local run is
@@ -169,6 +172,11 @@ def build_runnables_from_defs(
     # model's own fields means a new component key does not break this.
     allowed = set(DltAssetGroupConfig.model_fields)
     kwargs = {k: v for k, v in attrs.items() if k in allowed}
+    raw_heal = kwargs.pop("heal", None)
+    if raw_heal is not None:
+        from dag_tools.asset_wrappers.dlt_heal import HealSettings
+
+        kwargs["heal"] = HealSettings.model_validate(raw_heal)
     kwargs.setdefault("name", pipeline)
     if limit is not None:
         kwargs["limit"] = limit

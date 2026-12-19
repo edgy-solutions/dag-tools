@@ -12,6 +12,102 @@ it back are named.
 
 ## Unreleased
 
+### Summary
+
+- **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`). `DltAssetGroupConfig` also gains `incremental_settings` (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and `window_delete` (all default `None`).
+- **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function `build_incremental_settings`.
+- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried. Without the incremental keys a table loads as before.
+- **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
+  (both default false), and `table_config.<table>.heal` (`TableSpec.heal`, default `None`, follows the pipeline).
+  On SQL tables: `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete` (see below).
+- **Who is affected:** pipelines WITH a `heal:` block fail the run, before loading anything, when the table check
+  cannot be made (state restore, existence check or emptiness probe fails, or the destination has no SQL client).
+  The error names the pipeline, the resources and the check, and says how to turn healing off. Pipelines without a
+  `heal:` block are unchanged and nothing is queried.
+
+### Added
+
+- A pipeline's `heal:` block repairs a destination table dropped or emptied outside dlt. dlt skips its table checks
+  when the stored schema hash is unchanged, so a dropped table was not recreated and later loads failed, and an emptied
+  table kept its stored cursor, so only rows after it were loaded again. With `missing_tables: true`, a resource with a
+  missing table (root or nested) is dropped the dlt way (`pipeline_drop`: tables, resource state, stored schema) before
+  the run and reloaded in full. With `empty_tables: true`, so is a resource whose root table is empty and which holds a
+  stored cursor. Only the affected resources are touched. The check runs only when the pipeline has stored state, so a
+  first run needs nothing. With healing on, a missing or emptied table is always reloaded in full, under `merge`,
+  `append` and `replace` alike: the resource's tables, stored cursor and schema entries go, so dlt never recreates the
+  table holding only the new rows. Without `heal`, dlt's own behaviour is unchanged.
+  Fail-closed: if a check cannot be made, the run fails before loading (any write disposition). To turn healing off,
+  remove the pipeline's `heal:` block, or set `table_config.<table>.heal: false`, which leaves that resource out of
+  the checks and drops. `heal: false` on a table when the pipeline has no `heal:` block is refused at load.
+  Each materialization carries `healed: {table: missing|empty}`. It applies to every source kind, because it runs around
+  the kind's `execute`.
+- **Not verified by anyone** against a real ClickHouse server: the existence check (`get_storage_tables`), the
+  `EXISTS` emptiness probe and the drop were run on DuckDB only.
+- **Known limits:**
+  - The systemlink backfill pipeline (`<name>_backfill`) is not healed in this change; to follow in a separate change.
+  - Paths that build or run a dlt pipeline without `instantiate_assets` / `DltRunnable.run` are not healed, and are
+    neither wired nor refused: `dag_tools.components.otel_api_sync.component:OtelApiSyncComponent._build_extraction_assets`
+    (own `dlt.pipeline` and `dlt_assets_with_io_managers`). `restate_dlt_sync.component:RestateDltSyncComponent.build_defs`
+    and `restate_api_sync.component:RestateApiSyncComponent.build_defs` use `create_dlt_assets` and are covered.
+    The Restate handlers build no dlt pipeline.
+  - Not checked locally on the Dagster floor (1.10.19); the materialization metadata uses `MaterializeResult._replace`,
+    present in 1.6.6, 1.11.3 and 1.12.18. CI's floor job settles it.
+
+
+### Added: incremental settings on SQL tables
+
+Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
+
+- `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime). A date cursor needs a whole number of days and refuses a fraction (2.0 is accepted); a datetime cursor accepts a fraction. The window start and the cap are computed on instants, the same ones dlt's own lag and "now" give, including across a daylight-saving change for `ZoneInfo` and pendulum values.
+- `cursor_cap: now`: before the run, clamp the stored cursor to the time it was extracted (recorded as `extract_started_at` in the resource's state with the cursor), clearing its boundary hashes when it clamps. With no recorded time it clamps to the current time.
+- `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
+- `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server. From 24.5 (ClickHouse PR #62195) the delete waits according to `lightweight_deletes_sync`, so the run reads that setting too and fails before deleting or loading anything if it is 0 (1 waits for the current replica only); before 24.5 a lightweight delete always waits (`InterpreterDeleteQuery.cpp` at v24.3.1.2672-lts forces `mutations_sync = 2`), so nothing is read there.
+- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` on a table whose effective write disposition is append, without `load: window`, is refused (the cap re-reads rows at the clamped value, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
+
+Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
+
+## 0.25.3 — 2026-12-17
+
+Cut at `f007762`, the merge of #234. It carries everything merged since `v0.25.2`: #228, #231 and #234.
+
+**Who is affected:**
+
+- **Lance pipelines with an incremental cursor whose destination table names contain `__`**, which is every lance
+  pipeline into Snowflake (`<database>__<schema>__<table>`). On 0.25.0 to 0.25.2 the moved-cursor check refused every
+  run after a table's first load, calling the table moved. A run tagged `dag_tools/lance_refresh=drop_resources` only
+  reset the table and reloaded it, and the next run was refused again. **What to do:** upgrade and rerun normally; the
+  cursor carries on and nothing is reloaded. A table that really moved, for example one still in the unprefixed
+  table it had before 0.25.0, is still refused, and correctly. Run it once with the tag
+  `dag_tools/lance_refresh=drop_resources`, selecting that asset on its own, because the tag reloads every dataset in
+  the run.
+- **Processes that run a generated dlt asset more than once without reloading definitions**, on dagster-dlt 0.29 and
+  later: the second run, or a subset run after a full one, failed in extract with `KeyError: 'name'`. Rerun
+  normally after upgrading.
+- **`CustomDbtProjectComponent` with `datahub_config`:** the DataHub token is no longer written into the recipe file,
+  and the DataHub CLI now runs with its telemetry off by default. `freshness_raise_on_error: false` is new and
+  opt-in.
+
+### Summary
+
+- **Signatures:** none changed.
+- **Exports:** none added or removed.
+- **Defaults:** one changed. `datahub ingest` runs with `DATAHUB_TELEMETRY_ENABLED=false` unless the variable is
+  already set; set it to `true` to get the old behaviour.
+- **New key:** `freshness_raise_on_error` on `CustomDbtProjectComponent` (default `true`, the old behaviour).
+- **Behaviour without a changed default:** the lance moved-cursor check compares the table name dlt writes; each
+  run of a generated dlt asset starts from the source's build-time schema.
+- **Dependencies:** none changed.
+
+**Not verified by anyone.**
+
+- The lance fix was not run against Snowflake. It was tested on DuckDB, with a `table_name` containing `__` standing
+  in for the Snowflake rule, and with a unit test of the check.
+- The second-run fix was tested in process with Dagster's `materialize`, not in a deployed code location.
+- The DataHub token and telemetry change was read from DataHub's code for how the CLI expands and masks the token;
+  it was not run against a live CLI. The dbt-to-DataHub end-to-end test runs in CI only.
+- The live-Restate test was not run; no change touches that code.
+
+
 ### Changed
 
 - **`CustomDbtProjectComponent` runs `datahub ingest` with the CLI's telemetry off.** DataHub's CLI reports usage
@@ -38,18 +134,23 @@ it back are named.
   reads the recipe. DataHub's loader also registers a value it expands this way for masking in its own output
   (read from DataHub's code; not checked against a live CLI). No signature, export or default changed. The token
   is resolved as before: `datahub_config.token`, the connection, then `DATAHUB_TOKEN`.
-
-### Added: incremental settings on SQL tables
-
-Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
-
-- `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime). A date cursor needs a whole number of days and refuses a fraction (2.0 is accepted); a datetime cursor accepts a fraction. The window start and the cap are computed on instants, the same ones dlt's own lag and "now" give, including across a daylight-saving change for `ZoneInfo` and pendulum values.
-- `cursor_cap: now`: before the run, clamp the stored cursor to the time it was extracted (recorded as `extract_started_at` in the resource's state with the cursor), clearing its boundary hashes when it clamps. With no recorded time it clamps to the current time.
-- `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
-- `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server. From 24.5 (ClickHouse PR #62195) the delete waits according to `lightweight_deletes_sync`, so the run reads that setting too and fails before deleting or loading anything if it is 0 (1 waits for the current replica only); before 24.5 a lightweight delete always waits (`InterpreterDeleteQuery.cpp` at v24.3.1.2672-lts forces `mutations_sync = 2`), so nothing is read there.
-- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` on a table whose effective write disposition is append, without `load: window`, is refused (the cap re-reads rows at the clamped value, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
-
-Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
+- **A dlt pipeline run a second time in the same process no longer fails in extract with `KeyError: 'name'`.**
+  The source is built once, when definitions load, and every run reuses it. dlt's extract step leaves
+  `source.schema` replaced by a clone of the pipeline's schema. dagster-dlt 0.29 drops the pipeline's local state
+  before each run, so the second run merged the first run's leftover schema and failed. A subset run after a full
+  run failed the same way, because it clones the shared source. Each run of a generated dlt asset now starts from
+  a copy of the schema the source had at build time (`restore_source_schema` in `dlt_assets_parsing`). A process
+  that loads definitions afresh for every run was not affected. Seen on Dagster 1.13.1, dagster-dlt 0.29.1 and
+  dlt 1.33.0; dagster-dlt 0.28 and older did not drop the local state, so the failure did not show there. No
+  signature, export or default changed.
+- **A lance pipeline into Snowflake is no longer refused on every run after its first.** The moved-cursor check
+  (`refuse_a_moved_cursor`) compared the table dlt stored with a name normalized by
+  `normalize_table_identifier`, which collapses the `__` of the Snowflake rule (`<database>__<schema>__<table>`)
+  to `_`. Every table with a cursor that was already in its `__` table was reported as moved, and the error named
+  a `_` table that is never written. The check now uses `normalize_tables_path`, the name dlt itself writes, so
+  such a run goes ahead with its cursor. A table that really moved, for example one still under its name from
+  before 0.25.0, is still refused and needs one run tagged `dag_tools/lance_refresh=drop_resources`. The
+  error now names the `__` table. 0.25.0 to 0.25.2 were affected. No signature, export or default changed.
 
 ## 0.25.2 — 2026-12-14
 
