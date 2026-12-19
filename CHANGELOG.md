@@ -46,7 +46,7 @@ it back are named.
   - The systemlink backfill pipeline (`<name>_backfill`) is healed too, in both modes (backfill and incremental), before the
     client is built and before the ingest row. Its progress is `completed_parts` in the `results` resource state, which covers every
     data table of a part, so the data tables are checked as one unit owned by `results`: any missing (or emptied, under
-    `empty_tables`) root table drops `results` on that pipeline and every part reloads. The table list comes from the source
+    `empty_tables`) root table clears `completed_parts` on that pipeline, so every part is read again. The table list comes from the source
     definition (root tables only), not the stored schema, because a backfill whose rows were all known stores state under a schema
     with no data table. Signature change, additive: `heal_before_run` gains optional keywords `progress_keys` (default
     `("incremental",)`) and `tables` (default `None`: the stored schema, as before); `resources_with_cursor` gains `progress_keys`.
