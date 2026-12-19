@@ -50,7 +50,13 @@ it back are named.
     definition (root tables only), not the stored schema, because a backfill whose rows were all known stores state under a schema
     with no data table. Signature change, additive: `heal_before_run` gains optional keywords `progress_keys` (default
     `("incremental",)`) and `tables` (default `None`: the stored schema, as before); `resources_with_cursor` gains `progress_keys`.
-    No export or default changed. Affected: systemlink pipelines with a `heal:` block now cost one state restore per run for the
+    `heal_before_run`'s signature is otherwise unchanged; `dlt_heal_run.plan_heal` is a new export (the checks of
+    `heal_before_run` without the drop, returning a `HealPlan`). Only the damaged data resources are dropped in full; `results` is
+    otherwise reset in state only, so a healthy table keeps its rows. After a heal, a backfill whose steps table is missing or
+    empty reads every result again instead of skipping the ids it holds (rows merge on their keys, so nothing duplicates); a resource
+    opted out of healing, and incremental mode, are not affected. Healing a missing backfill table deletes the stored versions of the
+    shared schema name (`systemlink`), as dlt's own drop does; a pipeline whose stored schema is gone falls back on restore to a
+    new or imported one (a warning, the run succeeds). No other export or default changed. Affected: systemlink pipelines with a `heal:` block now cost one state restore per run for the
     backfill pipeline, and a failed check there fails the run closed before any load, naming both ways off.
   - Paths that build or run a dlt pipeline without `instantiate_assets` / `DltRunnable.run` are not healed, and are
     neither wired nor refused: `dag_tools.components.otel_api_sync.component:OtelApiSyncComponent._build_extraction_assets`

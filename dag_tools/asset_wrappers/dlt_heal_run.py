@@ -113,9 +113,27 @@ def heal_before_run(
     progress_keys: Collection[str] = ("incremental",),
     tables: Optional[Mapping[str, ResourceTables]] = None,
 ) -> Dict[str, str]:
-    """Drop the resources whose tables are missing or emptied; return ``{table: "missing"|"empty"}``.
+    """:func:`plan_heal`, then :func:`apply` the plan; returns ``{table: "missing"|"empty"}``.
 
-    Returns ``{}`` when healing is off, on a first run, and when nothing needs healing.
+    See :func:`plan_heal` for the arguments and the fail-closed rule.
+    """
+    plan = plan_heal(pipeline, schema_name, resources, settings, exclude, progress_keys, tables)
+    return apply(pipeline, schema_name, plan)
+
+
+def plan_heal(
+    pipeline: Any,
+    schema_name: str,
+    resources: Collection[str],
+    settings: Optional[HealSettings],
+    exclude: Collection[str] = (),
+    progress_keys: Collection[str] = ("incremental",),
+    tables: Optional[Mapping[str, ResourceTables]] = None,
+) -> HealPlan:
+    """Decide which resources' tables are missing or emptied; change nothing.
+
+    The plan maps each offending table to ``"missing"|"empty"`` and each resource to its reason.
+    It is empty when healing is off, on a first run, and when nothing needs healing.
     ``exclude`` names resources (``table_config.<table>.heal: false``) left out of every check.
     ``progress_keys`` are the resource-state keys whose truthy value counts as "this resource has
     loaded before" (see :func:`resources_with_cursor`).
@@ -128,22 +146,22 @@ def heal_before_run(
     skipped = {e.lower() for e in exclude}
     resources = [r for r in resources if r.lower() not in skipped]
     if settings is None or not settings.enabled or not resources:
-        return {}
+        return HealPlan()
     stage = "restoring the pipeline state from the destination"
     try:
         # A fresh worker has no local state: restore it from the destination, as a run would.
         pipeline.sync_destination()
         if tables is None and schema_name not in pipeline.schemas:
-            return {}
+            return HealPlan()
         if not pipeline.state.get("sources", {}).get(schema_name):
-            return {}
+            return HealPlan()
         if tables is None:
             found = resource_tables(pipeline.schemas[schema_name], resources)
         else:
             found = {name: tables[name] for name in resources if name in tables}
         tables = found
         if not tables:
-            return {}
+            return HealPlan()
         with_cursor = resources_with_cursor(pipeline, schema_name, tables, progress_keys)
         stage = "checking which tables exist"
         existing = existing_tables(pipeline, [t for r in tables.values() for t in r.all])
@@ -153,7 +171,7 @@ def heal_before_run(
         plan = decide(tables, existing, empty, with_cursor, settings)
     except Exception as exc:
         raise _fail(pipeline, resources, stage, exc) from exc
-    return apply(pipeline, schema_name, plan)
+    return plan
 
 
 def apply(pipeline: Any, schema_name: str, plan: HealPlan) -> Dict[str, str]:

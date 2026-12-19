@@ -3,6 +3,8 @@
 The backfill pipeline records its progress as ``completed_parts``, not an incremental cursor, so
 a table dropped or emptied outside the pipeline must reset that record or the parts are skipped.
 """
+import logging
+
 import pytest
 
 pytest.importorskip("dlt")
@@ -160,16 +162,176 @@ def test_the_reset_of_completed_parts_is_stored_in_the_destination(tmp_path, mon
         assert not _fresh_backfill_state(tmp_path)
 
 
-def test_a_dropped_steps_table_resets_the_results_parts_too(tmp_path, monkeypatch, dlt_home):
+def _ignored(caplog):
+    return "known_ignored" in caplog.text
+
+
+def test_a_dropped_steps_table_resets_the_results_parts_and_reads_the_results_again(
+    tmp_path, monkeypatch, dlt_home, caplog
+):
     rows, steps = world()
     with FakeSystemLink(rows, steps) as fake:
         defs = _env(tmp_path, monkeypatch, fake)
         inst = DagsterInstance.ephemeral()
         assert run_job(defs, BACKFILL, inst).success
         _sql(tmp_path, "drop table raw.sl_steps cascade")
-        again = run_job(defs, BACKFILL, inst)
+        with caplog.at_level(logging.INFO, logger="dag_tools.systemlink"):
+            again = run_job(defs, BACKFILL, inst)
         assert again.success and metadata_of(again, RESULTS)["parts_loaded"] == 2
+        assert _ignored(caplog) and "steps_missing" in caplog.text
+        assert _count(tmp_path, "sl_steps") == 5 and _count(tmp_path, "sl_results") == 5
+
+
+def _runner(tmp_path, monkeypatch, fake, dlt_home):
+    """Return ``go(job, fresh)``. A fresh run wipes the working dir AND rebuilds the definitions,
+    as a new process would: the old Pipeline objects must not outlive their directory."""
+    import shutil
+
+    inst = DagsterInstance.ephemeral()
+    box = {"defs": _env(tmp_path, monkeypatch, fake)}
+
+    def go(job, fresh=False):
+        if fresh:
+            shutil.rmtree(dlt_home / "pipelines", ignore_errors=True)
+            box["defs"] = _env(tmp_path, monkeypatch, fake)
+        return run_job(box["defs"], job, inst)
+
+    return go
+
+
+DAMAGE = ["drop table raw.sl_steps cascade", "delete from raw.sl_steps"]
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["warm", "fresh"])
+@pytest.mark.parametrize("damage", DAMAGE)
+def test_a_damaged_steps_table_leaves_the_healthy_results_table_alone(
+    tmp_path, monkeypatch, dlt_home, damage, fresh, caplog
+):
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        go = _runner(tmp_path, monkeypatch, fake, dlt_home)
+        assert go(INCREMENTAL, fresh).success
+        assert go(BACKFILL, fresh).success
+        assert _count(tmp_path, "sl_results") == 5 and _fresh_backfill_state(tmp_path)
+        _sql(tmp_path, damage)
+        assert go(INCREMENTAL, fresh).success
+        assert _count(tmp_path, "sl_results") == 5  # the healthy table kept every row
+        assert not _fresh_backfill_state(tmp_path)  # state_only reset, stored in the destination
+        with caplog.at_level(logging.INFO, logger="dag_tools.systemlink"):
+            again = go(BACKFILL, fresh)
+        assert again.success and metadata_of(again, RESULTS)["parts_loaded"] == 2
+        assert "steps_missing" in caplog.text or "steps_empty" in caplog.text  # known ids were ignored
+        assert _count(tmp_path, "sl_results") == 5  # re-read parts did not duplicate rows
         assert _count(tmp_path, "sl_steps") == 5
+        # The schema name is shared with the main pipeline: it still runs from an empty working dir.
+        assert go(INCREMENTAL, True).success
+        assert _count(tmp_path, "sl_results") == 5 and _count(tmp_path, "sl_steps") == 5
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
+def test_a_damaged_steps_table_is_healed_in_one_backfill_from_an_empty_working_dir(
+    tmp_path, monkeypatch, dlt_home, damage
+):
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        go = _runner(tmp_path, monkeypatch, fake, dlt_home)
+        assert go(INCREMENTAL, True).success
+        assert go(BACKFILL, True).success
+        _sql(tmp_path, damage)
+        again = go(BACKFILL, True)
+        assert again.success and metadata_of(again, RESULTS)["parts_loaded"] == 2
+        assert _count(tmp_path, "sl_results") == 5 and _count(tmp_path, "sl_steps") == 5
+
+
+def test_the_main_pipeline_restores_after_the_heal_deleted_the_stored_schema_versions(
+    tmp_path, monkeypatch, dlt_home
+):
+    """The heal deletes the stored versions of the shared schema name. A pipeline whose stored schema
+    is gone falls back on restore (a warning, not an error), so the main pipeline still runs."""
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        go = _runner(tmp_path, monkeypatch, fake, dlt_home)
+        assert go(INCREMENTAL, True).success
+        assert go(BACKFILL, True).success
+        _sql(tmp_path, "drop table raw.sl_steps cascade")
+        assert go(INCREMENTAL, True).success  # heals the backfill record
+        assert go(BACKFILL, True).success  # recreates the table; deletes stored versions on the way
+        _sql(tmp_path, "delete from raw._dlt_version where schema_name = 'systemlink'")
+        seen: list = []
+
+        class Keep(logging.Handler):
+            def emit(self, record):
+                seen.append(record.getMessage())
+
+        handler = Keep(logging.WARNING)
+        dlt_logger = logging.getLogger("dlt")  # dlt's own logger; caplog does not see it once dlt configures it
+        dlt_logger.addHandler(handler)
+        try:
+            last = go(INCREMENTAL, True)
+        finally:
+            dlt_logger.removeHandler(handler)
+        assert last.success
+        assert any("was not found in the destination" in m for m in seen)
+        assert _count(tmp_path, "sl_results") == 5 and _count(tmp_path, "sl_steps") == 5
+
+
+def _results_reads(fake):
+    return [r for r in fake.requests if r["route"] == "query-results" and not r["body"].get("returnCount")]
+
+
+def test_an_incremental_run_does_not_ignore_the_known_ids(tmp_path, monkeypatch, dlt_home, caplog):
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        defs = _env(tmp_path, monkeypatch, fake)
+        inst = DagsterInstance.ephemeral()
+        assert run_job(defs, BACKFILL, inst).success
+        _sql(tmp_path, "drop table raw.sl_steps cascade")
+        with caplog.at_level(logging.INFO, logger="dag_tools.systemlink"):
+            assert run_job(defs, INCREMENTAL, inst).success
+        assert not _ignored(caplog)
+        assert _count(tmp_path, "sl_results") == 5
+
+
+@pytest.mark.parametrize("opted_out", [["steps"], ["results"]])
+def test_a_resource_opted_out_of_healing_keeps_the_known_ids_in_a_backfill(
+    tmp_path, monkeypatch, dlt_home, caplog, opted_out
+):
+    from dag_tools.components.dlt_pipeline import component
+
+    monkeypatch.setattr(component, "heal_exclusions", lambda *a, **k: opted_out)
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        defs = _env(tmp_path, monkeypatch, fake)
+        inst = DagsterInstance.ephemeral()
+        assert run_job(defs, BACKFILL, inst).success
+        _sql(tmp_path, "drop table raw.sl_steps cascade")
+        with caplog.at_level(logging.INFO, logger="dag_tools.systemlink"):
+            assert run_job(defs, BACKFILL, inst).success
+        assert not _ignored(caplog)
+
+
+def test_with_heal_off_a_backfill_keeps_the_known_ids(tmp_path, monkeypatch, dlt_home, caplog):
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        defs = _env(tmp_path, monkeypatch, fake, heal=None)
+        inst = DagsterInstance.ephemeral()
+        assert run_job(defs, BACKFILL, inst).success
+        _sql(tmp_path, "drop table raw.sl_steps cascade")
+        with caplog.at_level(logging.INFO, logger="dag_tools.systemlink"):
+            assert run_job(defs, BACKFILL, inst).success
+        assert not _ignored(caplog)
+
+
+def test_a_healthy_steps_table_does_not_ignore_the_known_ids(tmp_path, monkeypatch, dlt_home, caplog):
+    rows, steps = world()
+    with FakeSystemLink(rows, steps) as fake:
+        defs = _env(tmp_path, monkeypatch, fake)
+        inst = DagsterInstance.ephemeral()
+        assert run_job(defs, BACKFILL, inst).success
+        with caplog.at_level(logging.INFO, logger="dag_tools.systemlink"):
+            again = run_job(defs, BACKFILL, inst)
+        assert again.success and not _ignored(caplog)
+        assert metadata_of(again, RESULTS)["parts_skipped"] == 2
 
 
 def test_a_resource_opted_out_of_healing_is_not_touched_on_the_backfill_pipeline(tmp_path, monkeypatch, dlt_home):
