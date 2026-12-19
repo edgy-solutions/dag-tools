@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -66,7 +67,14 @@ def group(report, platform: str):
     return [g for g in report.split_groups if g["platform"] == platform]
 
 
+def _assert_owner_only(path: Path) -> None:
+    """The report is written 0o600. Windows has no POSIX mode bits, so it is checked on POSIX only."""
+    if os.name != "nt":
+        assert (path.stat().st_mode & 0o777) == 0o600
+
+
 # ---- read-only -----------------------------------------------------------
+
 
 def test_every_query_is_a_query_and_no_mutation_text_exists():
     for q in queries.READ_QUERIES:
@@ -291,7 +299,7 @@ def test_cli_clean_catalog_writes_a_private_report_and_one_summary_line(monkeypa
     assert res.exit_code == 0, res.output
     assert res.output.count("\n") == 1 and "datasets=1" in res.output and str(out) in res.output
     assert "shop" not in res.output.replace(str(out), "")
-    assert (out.stat().st_mode & 0o777) == 0o600
+    _assert_owner_only(out)
     rep = json.loads(out.read_text())
     assert rep["schema_version"] == 1 and rep["label"] == "dev"
     assert rep["counts"]["datasets_read"] == 1 and rep["datasets"][0]["key"] == "public.orders"
@@ -395,7 +403,7 @@ def test_compare_identical_reports_exit_0(tmp_path):
     r = _rep("a", [_ds("postgres", "shop.public.orders")], [])
     res, out = _cmp(tmp_path, r, dict(r, label="b"))
     assert res.exit_code == 0 and out["tables"][0]["status"] == "same_urns"
-    assert (tmp_path / "c.json").stat().st_mode & 0o777 == 0o600
+    _assert_owner_only(tmp_path / "c.json")
 
 
 def test_compare_prod_and_dev_are_different_urns_differing_in_env(tmp_path):
