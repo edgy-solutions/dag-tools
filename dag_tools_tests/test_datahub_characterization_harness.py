@@ -255,6 +255,31 @@ def test_settle_on_waits_for_absent_urns_to_go_and_counts_removed_as_gone():
     assert h.live_urns(obs) == {"a"} and not info["timed_out"]
 
 
+def test_settle_on_holds_while_a_gone_urn_is_listed_removed_and_follows_it_out():
+    """The oldest server marks a rolled-back dataset removed, then deletes it."""
+    clock = Clock()
+    reads = [_obs("a", "b", removed=("b",))] * 6 + [_obs("a")] * 3
+    seq = iter(reads)
+    obs, info = h.settle_on(lambda: next(seq), absent=["b"], interval=5.0, hold_removed=60.0,
+                            sleep=clock.sleep, clock=clock)
+    assert obs == _obs("a") and not info["timed_out"]
+
+
+def test_settle_on_records_a_gone_urn_that_stays_listed_removed_after_the_hold():
+    clock = Clock()
+    calls: List[int] = []
+
+    def read():
+        calls.append(1)
+        return _obs("a", "b", removed=("b",))
+
+    obs, info = h.settle_on(read, absent=["b"], interval=5.0, hold_removed=60.0,
+                            sleep=clock.sleep, clock=clock)
+    assert obs == _obs("a", "b", removed=("b",))
+    assert info == {"timed_out": False, "missing": [], "lingering": []}
+    assert len(calls) == 13  # equal reads from t=0 to t=60
+
+
 def test_settle_on_needs_stable_equal_reads():
     clock = Clock()
     calls: List[int] = []

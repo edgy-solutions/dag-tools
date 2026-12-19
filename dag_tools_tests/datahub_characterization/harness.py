@@ -133,27 +133,38 @@ def live_urns(obs: Dict[str, Any]) -> Set[str]:
 
 def settle_on(read: Callable[[], Dict[str, Any]], present: Iterable[str] = (),
               absent: Iterable[str] = (), interval: float = 5.0, cap: float = 180.0,
-              stable: int = 3, sleep: Callable[[float], None] = time.sleep,
+              stable: int = 3, hold_removed: float = 90.0,
+              sleep: Callable[[float], None] = time.sleep,
               clock: Callable[[], float] = time.monotonic) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Reads until every URN in `present` is live, none in `absent` is, and `stable` reads
     in a row are equal. Search indexing lags a write, so equal reads alone can be the old
-    state. At the cap it returns the last read; the info says so and names what was
-    missing or lingering, which then shows in the recording instead of failing here."""
+    state. A URN in `absent` that is still listed, marked removed, may be on its way out
+    (a server can mark a rolled-back dataset removed, then delete it): while any is
+    listed, the equal reads must also span `hold_removed` seconds. At the cap it returns
+    the last read; the info says so and names what was missing or lingering, which then
+    shows in the recording instead of failing here."""
     want, gone = set(present), set(absent)
     start = clock()
     prev: Optional[str] = None
     streak = 0
+    since = start
     while True:
         cur = read()
+        now = clock()
         live = live_urns(cur)
+        listed = {d["urn"] for d in cur.get("datasets", [])}
         met = want <= live and not (gone & live)
         key = canonical(cur)
-        streak = (streak + 1 if key == prev else 1) if met else 0
+        if met and key == prev:
+            streak += 1
+        else:
+            streak, since = (1 if met else 0), now
         prev = key
         info = {"timed_out": False, "missing": sorted(want - live), "lingering": sorted(gone & live)}
-        if streak >= stable:
+        held = not (gone & listed) or now - since >= hold_removed
+        if streak >= stable and held:
             return cur, info
-        if clock() - start >= cap:
+        if now - start >= cap:
             info["timed_out"] = True
             return cur, info
         sleep(interval)
