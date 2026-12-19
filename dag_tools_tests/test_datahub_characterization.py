@@ -1,0 +1,238 @@
+"""Characterization: what dag-tools publishes to DataHub today, and which recipe settings match it.
+
+Skips unless DAGTOOLS_E2E_DATAHUB_CHAR=1. Needs, on loopback: a throwaway DataHub
+(as .github/workflows/datahub-characterization.yml starts it) and the job's platforms
+from dag_tools_tests/datahub_characterization/compose.yaml.
+
+It judges nothing. It records what DataHub holds after each step and compares that
+with the committed recording; a difference means "changed", not "wrong". The
+observed record is written to $DAGTOOLS_CHAR_OUT either way, so a new recording is
+taken from the CI artifact.
+
+The steps, for the job named by DAGTOOLS_CHAR_JOB:
+1. dag-tools publishes through its real path: a defs folder with the dlt, dbt and
+   DataHub lineage components, loaded as a deployment loads it; every asset
+   materializes on an ephemeral instance; the lineage sensor ticks before (to set
+   its cursor) and after. The dbt component runs its own `datahub ingest`.
+2. DataHub's own recipe for each platform runs once per row in
+   datahub_characterization/rows.py; each row is rolled back before the next.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("DAGTOOLS_E2E_DATAHUB_CHAR") != "1",
+    reason="set DAGTOOLS_E2E_DATAHUB_CHAR=1 with a throwaway DataHub and the job's platforms on loopback",
+)
+
+HERE = Path(__file__).parent / "datahub_characterization"
+GMS = os.environ.get("DAGTOOLS_CHAR_GMS", "http://127.0.0.1:8080")
+JOB = os.environ.get("DAGTOOLS_CHAR_JOB", "postgres")
+SERVER_KEY = os.environ.get("DAGTOOLS_CHAR_SERVER_KEY", "local")
+SERVER_TAG = os.environ.get("DAGTOOLS_CHAR_SERVER_TAG", "unknown")
+OUT = os.environ.get("DAGTOOLS_CHAR_OUT")
+
+
+def _client_version(python: str) -> str:
+    out = subprocess.run(
+        [python, "-c", "import importlib.metadata as m; print(m.version('acryl-datahub'))"],
+        capture_output=True, text=True, check=True,
+    )
+    return out.stdout.strip()
+
+
+def _recipe_cli() -> Path:
+    cli = os.environ.get("DAGTOOLS_CHAR_RECIPE_CLI")
+    if not cli or not Path(cli).is_file():
+        pytest.fail("DAGTOOLS_CHAR_RECIPE_CLI must name the `datahub` CLI of the recipe venv",
+                    pytrace=False)
+    return Path(cli)
+
+
+# --- dag-tools' side -------------------------------------------------------------
+
+def _component_yaml(path: Path, type_name: str, attributes: Dict[str, Any]) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    # JSON is valid YAML.
+    (path / "component.yaml").write_text(json.dumps({"type": type_name, "attributes": attributes}))
+
+
+def _postgres_project(root: Path) -> Path:
+    """A defs folder as a deployment writes it: dlt Postgres -> ClickHouse, dbt on ClickHouse, lineage."""
+    pkg = "char_" + uuid.uuid4().hex[:8]
+    defs = root / pkg / "defs"
+    (root / pkg).mkdir(parents=True)
+    (root / pkg / "__init__.py").write_text("")
+    (defs).mkdir(parents=True)
+    (defs / "__init__.py").write_text("")
+    # The dbt component keeps state under the project, found through this file.
+    (root / "dg.toml").write_text(f'directory_type = "project"\n\n[project]\nroot_module = "{pkg}"\n')
+
+    dbt_dir = root / "dbt_clickhouse"
+    shutil.copytree(HERE / "fixtures" / "dbt_clickhouse", dbt_dir)
+
+    _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
+        "source_config": {
+            "type": "sql_database", "drivername": "postgresql",
+            "host": "127.0.0.1", "port": 55434, "username": "char", "password": "char",
+            "database": "char_src", "schema": "harbor",
+        },
+        "dest_config": {
+            "type": "clickhouse", "drivername": "clickhouse",
+            "host": "127.0.0.1", "port": 59000, "http_port": 58123, "secure": 0,
+            "username": "char", "password": "char", "database": "char_wh",
+            "destination": {},
+        },
+        "pipelines": {"harbor_landing": {"sources": ["crates", "DockShifts"], "dest_schema": "landing"}},
+    })
+    _component_yaml(defs / "b_dbt", "dag_tools.components.dbt_project.CustomDbtProjectComponent", {
+        "project": str(dbt_dir),
+        "datahub_config": {"server": GMS},
+    })
+    _component_yaml(defs / "c_lineage", "dag_tools.components.datahub_lineage.DatahubLineageComponent", {
+        "datahub_config": {"server": GMS},
+        "default_status": "RUNNING",
+    })
+
+    env = dict(os.environ, DBT_PROFILES_DIR=str(dbt_dir))
+    parsed = subprocess.run(
+        ["dbt", "parse", "--project-dir", str(dbt_dir), "--profiles-dir", str(dbt_dir)],
+        env=env, capture_output=True, text=True,
+    )
+    if parsed.returncode != 0:
+        pytest.fail("dbt parse failed:\n" + (parsed.stdout + parsed.stderr)[-4000:], pytrace=False)
+    os.environ["DBT_PROFILES_DIR"] = str(dbt_dir)
+    return defs
+
+
+def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
+    import dagster as dg
+    from dagster.components import build_component_defs
+
+    monkeypatch.syspath_prepend(str(defs_dir.parent.parent))
+    defs = build_component_defs(defs_dir)
+    sensors = list(defs.sensors or [])
+    assert len(sensors) == 1, f"expected the lineage component's one sensor, got {[s.name for s in sensors]}"
+    sensor = sensors[0]
+
+    instance = dg.DagsterInstance.ephemeral()
+    # First tick: a run-status sensor with no cursor only sets its cursor.
+    first = dg.build_sensor_context(instance=instance)
+    sensor(first)
+    job = defs.resolve_implicit_global_asset_job_def()
+    result = job.execute_in_process(instance=instance, raise_on_error=False)
+    second = dg.build_sensor_context(instance=instance, cursor=first.cursor)
+    sensor(second)
+
+    keys = sorted("/".join(k.path) for k in defs.resolve_asset_graph().get_all_asset_keys())
+    failures = [e for e in result.all_events if e.event_type_value == "STEP_FAILURE"]
+    if not result.success:
+        # Not a characterization: the chain did not run, so there is nothing to record.
+        lines = [f"{e.step_key}: {e.event_specific_data.error.message[:1500]}" for e in failures]
+        pytest.fail("dag-tools' run failed before anything could be recorded:\n" + "\n".join(lines),
+                    pytrace=False)
+    failed = sorted(e.step_key or "" for e in failures)
+    return {"dagster_assets": keys, "run_success": result.success, "failed_steps": failed}
+
+
+# --- reading DataHub -------------------------------------------------------------
+
+def _reader() -> Any:
+    from dag_tools.datahub_audit.client import GraphQLReader
+    return GraphQLReader(GMS, None, max_rps=20.0)
+
+
+def _settled() -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    from dag_tools.datahub_audit.audit import read_catalog
+    from dag_tools_tests.datahub_characterization import harness
+
+    last: Dict[str, Any] = {}
+
+    def read() -> Dict[str, Any]:
+        res = read_catalog(_reader())
+        last["records"] = harness.records_by_urn(res)
+        return harness.observe(res)
+
+    obs = harness.settle(read)
+    return obs, last["records"]
+
+
+# --- recipes -----------------------------------------------------------------------
+
+def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]) -> Dict[str, Any]:
+    from dag_tools_tests.datahub_characterization import harness
+    from dag_tools_tests.datahub_characterization.rows import JOBS
+
+    cli = _recipe_cli()
+    env = harness.cli_env(GMS)
+    log = work / "recipes.log"
+    out: Dict[str, Any] = {}
+    for source_type, base, rows in JOBS[JOB]:
+        per_row: Dict[str, Any] = {}
+        for name, settings in rows:
+            run_id = f"char-{source_type}-{name.replace(' ', '-')}-{uuid.uuid4().hex[:6]}"
+            doc = harness.recipe_document(source_type, {**base, **settings}, GMS, run_id,
+                                          pipeline_name=f"char-{source_type}")
+            # First to a file: exactly which dataset URNs this row emits.
+            sink = work / f"{run_id}.sink.json"
+            to_file = harness.write_recipe(work / f"{run_id}.file.json", harness.file_sink_document(doc, sink))
+            harness.run_cli(harness.ingest_command(cli, to_file), env, log)
+            emitted = harness.emitted_dataset_urns(sink)
+            # Then into DataHub: what that does to the catalog dag-tools published.
+            recipe = harness.write_recipe(work / f"{run_id}.json", doc)
+            harness.run_cli(harness.ingest_command(cli, recipe), env, log)
+            after, after_records = _settled()
+            row = harness.delta(baseline, after, after_records, base_records)
+            row["emitted"] = {u: ("also published by dag-tools" if u in base_records else "recipe only")
+                              for u in emitted}
+            harness.run_cli(harness.rollback_command(cli, run_id), env, log)
+            rolled, rolled_records = _settled()
+            row["after_rollback"] = harness.delta(baseline, rolled, rolled_records, base_records)
+            row["settings"] = settings
+            per_row[name] = row
+        out[source_type] = per_row
+    return out
+
+
+def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dag_tools_tests.datahub_characterization import harness
+
+    harness.require_loopback(GMS)
+    assert JOB in ("postgres",), f"unknown job {JOB!r}"
+
+    empty, _ = _settled()
+    assert not empty["datasets"], (
+        "the DataHub is not empty before dag-tools publishes; a characterization needs a fresh one: "
+        + ", ".join(d["urn"] for d in empty["datasets"][:10])
+    )
+
+    defs_dir = _postgres_project(tmp_path)
+    publish = _publish_with_dag_tools(defs_dir, monkeypatch)
+    baseline, base_records = _settled()
+
+    observed: Dict[str, Any] = {
+        "job": JOB,
+        "server": SERVER_TAG,
+        "client": _client_version(sys.executable),
+        "recipe_client": _client_version(str(_recipe_cli().parent / "python")),
+        "dagtools": {**publish, **baseline},
+        "recipes": _run_rows(tmp_path, baseline, base_records),
+    }
+
+    recorded = HERE / "recorded" / f"{JOB}.{SERVER_KEY}.json"
+    message = harness.compare_recording(recorded, observed, Path(OUT) if OUT else None)
+    if message is not None:
+        info = None
+        if recorded.is_file():
+            info = harness.server_info(json.loads(recorded.read_text()), observed)
+        pytest.fail((info + "\n" if info else "") + message, pytrace=False)

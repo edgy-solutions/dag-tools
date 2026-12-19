@@ -1,0 +1,36 @@
+# The platforms beside the throwaway DataHub for the characterization jobs.
+# Ports on loopback only; images pinned to a tag, never `latest`.
+# Started by .github/workflows/datahub-characterization.yml with the job's profile.
+services:
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:16-alpine
+    ports: ["127.0.0.1:55434:5432"]
+    environment:
+      POSTGRES_USER: char
+      POSTGRES_PASSWORD: char
+      POSTGRES_DB: char_src
+    volumes:
+      - ./fixtures/postgres_seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U char -d char_src"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  clickhouse:
+    profiles: ["postgres"]
+    image: clickhouse/clickhouse-server:25.8
+    ports: ["127.0.0.1:58123:8123", "127.0.0.1:59000:9000"]
+    environment:
+      CLICKHOUSE_USER: char
+      CLICKHOUSE_PASSWORD: char
+      CLICKHOUSE_DB: char_wh
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ulimits:
+      nofile: {soft: 262144, hard: 262144}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 2s
+      timeout: 3s
+      retries: 60

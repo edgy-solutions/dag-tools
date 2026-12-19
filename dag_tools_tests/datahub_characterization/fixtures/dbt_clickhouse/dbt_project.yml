@@ -1,0 +1,10 @@
+name: char_harbor
+version: "1.0.0"
+config-version: 2
+profile: char_harbor
+model-paths: ["models"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+models:
+  char_harbor:
+    +materialized: table

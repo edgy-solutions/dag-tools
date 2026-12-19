@@ -17,6 +17,7 @@ on:
       - "dag_tools_tests/datahub_server/**"
       - ".github/datahub-servers.json"
       - ".github/workflows/datahub-servers.yml"
+      - ".github/actions/datahub-quickstart/**"
       - "pyproject.toml"
       - "uv.lock"
   push:
@@ -27,6 +28,7 @@ on:
       - "dag_tools_tests/datahub_server/**"
       - ".github/datahub-servers.json"
       - ".github/workflows/datahub-servers.yml"
+      - ".github/actions/datahub-quickstart/**"
       - "pyproject.toml"
       - "uv.lock"
   schedule:
@@ -53,70 +55,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Resolve the server and its quickstart layout
+      - name: Start a throwaway DataHub
         id: server
-        env:
-          WANT_KEY: ${{ matrix.server }}
-        run: |
-          # An entry is an exact tag (v1.10.0) or a release line (1.1); a line
-          # resolves to the newest stable v<line>.x tag. Server tags are not
-          # client versions.
-          want="$(jq -r --arg k "$WANT_KEY" '.[$k]' .github/datahub-servers.json)"
-          case "$want" in
-            v*) tag="$want" ;;
-            *)
-              line_re="^v${want//./\\.}(\\.[0-9]+)+$"
-              tag="$(git ls-remote --tags --refs https://github.com/datahub-project/datahub "v${want}.*" \
-                | sed 's|.*refs/tags/||' | grep -E "$line_re" | sort -V | tail -1)"
-              ;;
-          esac
-          if [ -z "$tag" ]; then echo "::error::no DataHub tag for '$want'"; exit 1; fi
-          base="https://raw.githubusercontent.com/datahub-project/datahub/${tag}/docker/quickstart"
-          file="$RUNNER_TEMP/datahub-quickstart.yml"
-          code="$(curl -sSL --retry 3 -o "$file" -w '%{http_code}' "$base/docker-compose.quickstart-profile.yml")"
-          case "$code" in
-            200)
-              layout=profile
-              override=dag_tools_tests/datahub_server/loopback.override.yaml
-              profile_args="--profile quickstart-backend"
-              # Older profile files declare no dependency on kafka-broker, so
-              # naming GMS alone leaves the upgrade job without Kafka.
-              services="kafka-broker datahub-gms-quickstart"
-              ;;
-            404)
-              layout=classic
-              override=dag_tools_tests/datahub_server/loopback.classic.override.yaml
-              profile_args=""
-              services="datahub-gms"
-              curl -fsSL --retry 3 -o "$file" "$base/docker-compose-without-neo4j.quickstart.yml"
-              ;;
-            *) echo "::error::fetching the quickstart file at $tag gave HTTP $code"; exit 1 ;;
-          esac
-          echo "::notice::DataHub $WANT_KEY server: $tag ($layout quickstart layout)"
-          {
-            echo "tag=$tag"
-            echo "file=$file"
-            echo "override=$override"
-            echo "profile_args=$profile_args"
-            echo "services=$services"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Start DataHub (GMS and its storage, no frontend)
-        env:
-          DATAHUB_VERSION: ${{ steps.server.outputs.tag }}
-          QS_FILE: ${{ steps.server.outputs.file }}
-          QS_OVERRIDE: ${{ steps.server.outputs.override }}
-          QS_PROFILE_ARGS: ${{ steps.server.outputs.profile_args }}
-          QS_SERVICES: ${{ steps.server.outputs.services }}
-        run: |
-          docker compose version
-          mkdir -p "$HOME/.datahub/plugins" "$HOME/.datahub/search"
-          # Throwaway values for this run only; auth is off in the quickstart.
-          export DATAHUB_TOKEN_SERVICE_SALT="$(openssl rand -hex 16)"
-          export DATAHUB_TOKEN_SERVICE_SIGNING_KEY="$(openssl rand -hex 32)"
-          # shellcheck disable=SC2086
-          docker compose -p datahub -f "$QS_FILE" -f "$QS_OVERRIDE" $QS_PROFILE_ARGS \
-            up -d --wait --wait-timeout 900 $QS_SERVICES
+        uses: ./.github/actions/datahub-quickstart
+        with:
+          server-key: ${{ matrix.server }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7

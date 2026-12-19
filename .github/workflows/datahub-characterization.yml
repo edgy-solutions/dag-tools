@@ -1,0 +1,151 @@
+name: DataHub characterization
+
+# Records what dag-tools publishes to DataHub today and which settings of
+# DataHub's own recipes match it, per platform, on the oldest supported server
+# (supported from 1.1) and the current one. It judges nothing: a difference from
+# the committed recording in dag_tools_tests/datahub_characterization/recorded/
+# means "changed", not "wrong", and the observed record is uploaded as an
+# artifact either way. A throwaway DataHub only; the test refuses a
+# non-loopback address before connecting.
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - "dag_tools/components/datahub_lineage/**"
+      - "dag_tools/components/connections/datahub.py"
+      - "dag_tools/components/dbt_project/component.py"
+      - "dag_tools/asset_wrappers/dlt_assets_factory.py"
+      - "dag_tools/asset_wrappers/dlt_assets_parsing.py"
+      - "dag_tools/utils/translation_registry.py"
+      - "dag_tools/components/warehouse_source/component.py"
+      - "dag_tools/io_managers/duckdb.py"
+      - "dag_tools/io_managers/cortex_io_manager.py"
+      - "dag_tools/datahub_audit/**"
+      - "dag_tools_tests/test_datahub_characterization*.py"
+      - "dag_tools_tests/datahub_characterization/**"
+      - "dag_tools_tests/datahub_server/**"
+      - ".github/actions/datahub-quickstart/**"
+      - ".github/datahub-servers.json"
+      - ".github/workflows/datahub-characterization.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  push:
+    branches: [master, main]
+    paths:
+      - "dag_tools/components/datahub_lineage/**"
+      - "dag_tools/components/connections/datahub.py"
+      - "dag_tools/components/dbt_project/component.py"
+      - "dag_tools/asset_wrappers/dlt_assets_factory.py"
+      - "dag_tools/asset_wrappers/dlt_assets_parsing.py"
+      - "dag_tools/utils/translation_registry.py"
+      - "dag_tools/components/warehouse_source/component.py"
+      - "dag_tools/io_managers/duckdb.py"
+      - "dag_tools/io_managers/cortex_io_manager.py"
+      - "dag_tools/datahub_audit/**"
+      - "dag_tools_tests/test_datahub_characterization*.py"
+      - "dag_tools_tests/datahub_characterization/**"
+      - "dag_tools_tests/datahub_server/**"
+      - ".github/actions/datahub-quickstart/**"
+      - ".github/datahub-servers.json"
+      - ".github/workflows/datahub-characterization.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: datahub-characterization-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  characterize:
+    name: DataHub characterization (${{ matrix.job }}, ${{ matrix.server }} server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [postgres]
+        server: [oldest, current]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Start the job's platforms
+        working-directory: dag_tools_tests/datahub_characterization
+        run: docker compose -p char --profile "${{ matrix.job }}" up -d --wait --wait-timeout 300
+
+      - name: Start a throwaway DataHub
+        id: server
+        uses: ./.github/actions/datahub-quickstart
+        with:
+          server-key: ${{ matrix.server }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install system build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev
+
+      - name: Create venv
+        run: uv venv --python 3.12
+
+      - name: Install package with all extras and the ClickHouse dbt adapter
+        run: uv pip install -e ".[all,dbt-clickhouse]"
+
+      # DataHub's own recipes run from a venv of their own, at the client version
+      # uv.lock pins, so their plugins never change the package's resolution.
+      - name: Recipe venv
+        run: |
+          version="$(awk '/^name = "acryl-datahub"$/{getline; gsub(/version = |"/, ""); print; exit}' uv.lock)"
+          echo "::notice::recipe client acryl-datahub $version"
+          uv venv --python 3.12 "$RUNNER_TEMP/recipes"
+          uv pip install --python "$RUNNER_TEMP/recipes/bin/python" \
+            "acryl-datahub[datahub-rest,postgres,clickhouse]==$version"
+
+      - name: Record what DataHub holds
+        env:
+          DAGTOOLS_E2E_DATAHUB_CHAR: "1"
+          DAGTOOLS_CHAR_JOB: ${{ matrix.job }}
+          DAGTOOLS_CHAR_SERVER_KEY: ${{ matrix.server }}
+          DAGTOOLS_CHAR_SERVER_TAG: ${{ steps.server.outputs.tag }}
+          DAGTOOLS_CHAR_RECIPE_CLI: ${{ runner.temp }}/recipes/bin/datahub
+          DAGTOOLS_CHAR_OUT: ${{ runner.temp }}/observed
+          DATAHUB_TELEMETRY_ENABLED: "false"
+        run: |
+          set -o pipefail
+          export PATH="$PWD/.venv/bin:$PATH"
+          .venv/bin/python -m pytest dag_tools_tests/test_datahub_characterization.py \
+            -q --no-header -rs 2>&1 | tee char-output.txt
+          if grep -qE "[0-9]+ skipped" char-output.txt; then
+            echo "::error::The characterization SKIPPED, so this job recorded nothing."
+            exit 1
+          fi
+
+      - name: Upload the observed record
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: observed-${{ matrix.job }}-${{ matrix.server }}
+          path: ${{ runner.temp }}/observed
+          if-no-files-found: ignore
+
+      - name: Show docker state on failure
+        if: failure()
+        env:
+          QS_FILE: ${{ steps.server.outputs.file }}
+          QS_OVERRIDE: ${{ steps.server.outputs.override }}
+          QS_PROFILE_ARGS: ${{ steps.server.outputs.profile_args }}
+        run: |
+          docker ps -a || true
+          (cd dag_tools_tests/datahub_characterization && docker compose -p char logs --tail 100) || true
+          if [ -n "$QS_FILE" ] && [ -f "$QS_FILE" ]; then
+            # shellcheck disable=SC2086
+            docker compose -p datahub -f "$QS_FILE" -f "$QS_OVERRIDE" $QS_PROFILE_ARGS \
+              logs --tail 200 || true
+          fi

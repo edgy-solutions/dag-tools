@@ -1,0 +1,9 @@
+version: 2
+# The tables dlt writes into ClickHouse: database char_wh, dataset landing,
+# so each is named landing___<table> (dlt's ClickHouse layout).
+sources:
+  - name: landing
+    schema: char_wh
+    tables:
+      - name: landing___crates
+      - name: landing___dock_shifts

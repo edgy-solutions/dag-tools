@@ -1,0 +1,229 @@
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+from dag_tools.datahub_audit.audit import DatasetRecord, ReadResult
+from dag_tools_tests.datahub_characterization import harness as h
+
+
+def rec(name, env="PROD", platform="postgres", instance=None, described=True, urn=None):
+    return DatasetRecord(
+        urn=urn or f"urn:li:dataset:(urn:li:dataPlatform:{platform},{name},{env})",
+        platform=platform, name=name, env=env, instance=instance, described=described)
+
+
+def result(records, edges=(), extra=(), warnings=()):
+    return ReadResult(list(records), list(edges), list(extra), list(warnings))
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"])
+def test_loopback_accepted(url):
+    h.require_loopback(url)
+
+
+@pytest.mark.parametrize("url", ["http://10.0.0.5:8080", "http://gms.example.invalid:8080"])
+def test_loopback_refused(url):
+    with pytest.raises(h.HarnessError, match="not a loopback address"):
+        h.require_loopback(url)
+
+
+def test_observe_sorts_dedups_and_audits():
+    a, b = rec("zeta.t"), rec("alpha.t")
+    twin = rec("alpha.t", env="DEV")
+    res = result([a, b, b], [("y", "x"), ("a", "b"), ("a", "b")], extra=[twin])
+    obs = h.observe(res)
+    assert [d["urn"] for d in obs["datasets"]] == sorted({a.urn, b.urn, twin.urn})
+    assert obs["edges"] == [["a", "b"], ["y", "x"]]
+    assert len(obs["split_groups"]) == 1
+    assert obs["split_groups"][0]["differs_in"] == ["env"]
+    assert set(h.records_by_urn(res)) == {a.urn, b.urn, twin.urn}
+
+
+def test_observe_skips_absent():
+    gone = rec("gone.t")
+    gone.present = False
+    assert h.observe(result([gone]))["datasets"] == []
+
+
+def _delta(base_recs, after_recs, base_edges=(), after_edges=()):
+    br, ar = result(base_recs, base_edges), result(after_recs, after_edges)
+    return h.delta(h.observe(br), h.observe(ar), h.records_by_urn(ar), h.records_by_urn(br))
+
+
+def test_delta_added_removed_edges_no_counterpart():
+    old, gone, new = rec("a.t"), rec("b.t"), rec("c.t")
+    d = _delta([old, gone], [old, new], [("x", "y")], [("x", "y"), ("p", "q")])
+    assert d["added_datasets"] == [new.urn]
+    assert d["removed_datasets"] == [gone.urn]
+    assert d["added_edges"] == [["p", "q"]]
+    assert d["counterparts"] == {new.urn: "no counterpart"}
+    assert d["shared_datasets"] == []
+
+
+def test_delta_counterpart_env_and_case():
+    base = rec("sales.orders")
+    env_twin = rec("sales.orders", env="DEV")
+    case_twin = rec("Sales.Orders")
+    d = _delta([base], [base, env_twin, case_twin])
+    assert d["counterparts"][env_twin.urn] == {"baseline_urns": [base.urn], "differs_in": ["env"]}
+    assert d["counterparts"][case_twin.urn]["differs_in"] == ["case"]
+
+
+def test_delta_described_changed():
+    before, after = rec("a.t", described=False), rec("a.t", described=True)
+    d = _delta([before], [after])
+    assert d["shared_datasets"] == [
+        {"urn": before.urn, "described_before": False, "described_after": True}]
+    assert d["added_datasets"] == []
+
+
+def test_canonical_stable():
+    assert h.canonical({"a": 1, "b": [1, 2]}) == h.canonical({"b": [1, 2], "a": 1})
+    assert h.canonical({}).endswith("\n")
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def sleep(self, s):
+        self.now += s
+
+    def __call__(self):
+        return self.now
+
+
+def test_settle_second_equal_read():
+    clock = Clock()
+    calls: List[int] = []
+
+    def read():
+        calls.append(1)
+        return {"datasets": [], "edges": []}
+
+    assert h.settle(read, sleep=clock.sleep, clock=clock) == {"datasets": [], "edges": []}
+    assert len(calls) == 2
+
+
+def test_settle_after_change():
+    clock = Clock()
+    seq = iter([{"v": 1}, {"v": 2}, {"v": 2}])
+    assert h.settle(lambda: next(seq), sleep=clock.sleep, clock=clock) == {"v": 2}
+
+
+def test_settle_cap():
+    clock = Clock()
+    n = iter(range(1000))
+
+    def read():
+        return {"datasets": [1] * next(n), "edges": []}
+
+    with pytest.raises(h.HarnessError, match="120"):
+        h.settle(read, interval=3.0, cap=120.0, sleep=clock.sleep, clock=clock)
+
+
+def test_settle_read_error_propagates():
+    def read():
+        raise ValueError("boom")
+
+    with pytest.raises(ValueError):
+        h.settle(read, sleep=lambda s: None)
+
+
+def test_recipe_document():
+    doc = h.recipe_document("demo", {"k": 1}, "http://localhost:8080", "run1", "pipe")
+    assert doc == {"pipeline_name": "pipe", "run_id": "run1",
+                   "source": {"type": "demo", "config": {"k": 1}},
+                   "sink": {"type": "datahub-rest", "config": {"server": "http://localhost:8080"}}}
+    with pytest.raises(h.HarnessError):
+        h.recipe_document("demo", {}, "http://10.0.0.5:8080", "r", "p")
+
+
+def test_write_recipe_and_commands(tmp_path):
+    p = h.write_recipe(tmp_path / "r.yml", {"b": 1})
+    assert p.read_text() == h.canonical({"b": 1})
+    assert h.ingest_command(Path("cli"), p) == ["cli", "ingest", "-c", str(p)]
+    assert h.rollback_command(Path("cli"), "r1") == ["cli", "ingest", "rollback", "--run-id", "r1", "-f"]
+
+
+def test_cli_env():
+    env = h.cli_env("http://localhost:8080", {"DATAHUB_GMS_TOKEN": "x", "KEEP": "1"})
+    assert "DATAHUB_GMS_TOKEN" not in env
+    assert env["DATAHUB_TELEMETRY_ENABLED"] == "false"
+    assert env["DATAHUB_GMS_URL"] == "http://localhost:8080"
+    assert env["KEEP"] == "1"
+    with pytest.raises(h.HarnessError):
+        h.cli_env("http://10.0.0.5:8080", {})
+
+
+def test_run_cli(tmp_path):
+    log = tmp_path / "sub" / "log.txt"
+    h.run_cli([sys.executable, "-c", "print('fine')"], {}, log)
+    assert "fine" in log.read_text()
+    with pytest.raises(h.HarnessError) as ei:
+        h.run_cli([sys.executable, "-c", "import sys; print('x'); sys.exit(3)"], {}, log)
+    msg = str(ei.value)
+    assert "3" in msg and str(log) in msg and "x" in msg
+
+
+def test_compare_missing(tmp_path):
+    msg = h.compare_recording(tmp_path / "rec.json", {"a": 1}, None)
+    assert "no recording at" in msg and "DAGTOOLS_CHAR_OUT unset" in msg
+    msg = h.compare_recording(tmp_path / "rec.json", {"a": 1}, tmp_path / "out")
+    assert str(tmp_path / "out" / "rec.json") in msg
+
+
+def test_compare_equal_writes_observed(tmp_path):
+    rec_file = tmp_path / "rec.json"
+    rec_file.write_text(h.canonical({"a": 1}))
+    assert h.compare_recording(rec_file, {"a": 1}, tmp_path / "out") is None
+    assert (tmp_path / "out" / "rec.json").read_text() == h.canonical({"a": 1})
+
+
+def test_compare_different(tmp_path):
+    rec_file = tmp_path / "rec.json"
+    rec_file.write_text(h.canonical({"a": 1}))
+    msg = h.compare_recording(rec_file, {"a": 2}, None)
+    assert msg.startswith("changed:") and '"a": 2' in msg
+
+
+def test_compare_cap(tmp_path):
+    rec_file = tmp_path / "rec.json"
+    rec_file.write_text(h.canonical({"v": list(range(1000))}))
+    msg = h.compare_recording(rec_file, {"v": list(range(1000, 2000))}, None)
+    assert "more diff lines cut" in msg
+    assert len(msg.splitlines()) <= 402
+
+
+def test_server_info():
+    assert h.server_info({"server": "1", "client": "2"}, {"server": "1", "client": "2"}) is None
+    msg = h.server_info({"server": "1", "client": "2"}, {"server": "1", "client": "3"})
+    assert "client" in msg and "2 -> 3" in msg and "server" not in msg
+
+
+def test_file_sink_document_keeps_the_source_and_writes_to_a_file(tmp_path):
+    doc = h.recipe_document("postgres", {"database": "quarry"}, "http://127.0.0.1:8080", "r1", "p")
+    f = h.file_sink_document(doc, tmp_path / "out.json")
+    assert f["source"] == doc["source"]
+    assert f["sink"] == {"type": "file", "config": {"filename": str(tmp_path / "out.json")}}
+    assert f["run_id"] == "r1-file" and doc["sink"]["type"] == "datahub-rest"
+
+
+def test_emitted_dataset_urns_counts_entities_not_upstreams(tmp_path):
+    a = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.stones,PROD)"
+    b = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.Pebbles,PROD)"
+    up = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.sand,PROD)"
+    events = [
+        {"entityType": "dataset", "entityUrn": a, "aspectName": "status"},
+        {"proposedSnapshot": {"com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
+            "urn": b, "aspects": [{"com.linkedin.pegasus2avro.dataset.UpstreamLineage": {
+                "upstreams": [{"dataset": up, "type": "TRANSFORMED"}]}}]}}},
+        {"entityType": "container", "entityUrn": "urn:li:container:abc"},
+        {"entityType": "dataset", "entityUrn": a, "aspectName": "schemaMetadata"},
+    ]
+    path = tmp_path / "sink.json"
+    path.write_text(json.dumps(events))
+    assert h.emitted_dataset_urns(path) == sorted([a, b])

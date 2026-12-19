@@ -1,0 +1,221 @@
+"""Characterization harness: records what DataHub holds and judges nothing.
+
+A difference from a recording means "changed", not "wrong".
+"""
+from __future__ import annotations
+
+import difflib
+import ipaddress
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional
+from urllib.parse import urlparse
+
+from dag_tools.datahub_audit.audit import DatasetRecord, ReadResult, audit
+from dag_tools.datahub_audit.normalize import differences, group_key
+
+DIFF_CAP = 400
+
+
+class HarnessError(RuntimeError):
+    """Infrastructure failure (not a "changed" result)."""
+
+
+def require_loopback(address: str) -> None:
+    host = urlparse(address).hostname or ""
+    try:
+        ok = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        ok = host == "localhost"
+    if not ok:
+        raise HarnessError(f"refusing to run: {address} is not a loopback address")
+
+
+def records_by_urn(result: ReadResult) -> Dict[str, DatasetRecord]:
+    out: Dict[str, DatasetRecord] = {}
+    for r in [*result.records, *result.extra_records]:
+        if r.present:
+            out[r.urn] = r
+    return out
+
+
+def observe(result: ReadResult) -> Dict[str, Any]:
+    report = audit(result.records, result.edges, result.extra_records,
+                   warnings=result.warnings, truncated_lineage=result.truncated_lineage)
+    recs = records_by_urn(result)
+    return {
+        "datasets": [{"urn": u, "described": r.described, "removed": r.removed}
+                     for u, r in sorted(recs.items())],
+        "edges": [list(e) for e in sorted({(u, d) for u, d in result.edges})],
+        "split_groups": report.split_groups,
+        "dead_end_edges": report.dead_end_edges,
+        "truncated_lineage": result.truncated_lineage,
+        "warnings": sorted(result.warnings),
+    }
+
+
+def delta(baseline: Dict[str, Any], after: Dict[str, Any],
+          after_records: Dict[str, DatasetRecord],
+          baseline_records: Dict[str, DatasetRecord]) -> Dict[str, Any]:
+    b = {d["urn"]: d for d in baseline["datasets"]}
+    a = {d["urn"]: d for d in after["datasets"]}
+    added = sorted(set(a) - set(b))
+    b_edges = {tuple(e) for e in baseline["edges"]}
+    a_edges = {tuple(e) for e in after["edges"]}
+
+    def key(r: DatasetRecord) -> Any:
+        return group_key(r.platform, r.name, r.instance)
+
+    counterparts: Dict[str, Any] = {}
+    for urn in added:
+        rec = after_records[urn]
+        same = sorted((r for r in baseline_records.values() if key(r) == key(rec)),
+                      key=lambda r: r.urn)
+        if not same:
+            counterparts[urn] = "no counterpart"
+        else:
+            counterparts[urn] = {"baseline_urns": [r.urn for r in same],
+                                 "differs_in": differences([rec, *same])}
+    shared = [{"urn": u, "described_before": b[u]["described"],
+               "described_after": a[u]["described"]}
+              for u in sorted(set(a) & set(b)) if a[u]["described"] != b[u]["described"]]
+    return {
+        "added_datasets": added,
+        "added_edges": [list(e) for e in sorted(a_edges - b_edges)],
+        "removed_datasets": sorted(set(b) - set(a)),
+        "counterparts": counterparts,
+        "shared_datasets": shared,
+    }
+
+
+def canonical(obj: Any) -> str:
+    return json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def settle(read: Callable[[], Dict[str, Any]], interval: float = 3.0, cap: float = 120.0,
+           sleep: Callable[[float], None] = time.sleep,
+           clock: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
+    start = clock()
+    prev = read()
+    while True:
+        if clock() - start >= cap:
+            raise HarnessError(f"no two equal reads within {cap}s; last read had "
+                               f"{len(prev.get('datasets', []))} datasets and "
+                               f"{len(prev.get('edges', []))} edges")
+        sleep(interval)
+        cur = read()
+        if canonical(cur) == canonical(prev):
+            return cur
+        if clock() - start >= cap:
+            raise HarnessError(f"no two equal reads within {cap}s; last two reads had "
+                               f"{len(prev.get('datasets', []))} and {len(cur.get('datasets', []))} datasets, "
+                               f"{len(prev.get('edges', []))} and {len(cur.get('edges', []))} edges")
+        prev = cur
+
+
+def recipe_document(source_type: str, source_config: Dict[str, Any], server: str,
+                    run_id: str, pipeline_name: str) -> Dict[str, Any]:
+    require_loopback(server)
+    return {
+        "pipeline_name": pipeline_name,
+        "run_id": run_id,
+        "source": {"type": source_type, "config": source_config},
+        "sink": {"type": "datahub-rest", "config": {"server": server}},
+    }
+
+
+def file_sink_document(document: Dict[str, Any], filename: Path) -> Dict[str, Any]:
+    """The same recipe writing to a local file: what it emits, before DataHub merges anything."""
+    return {**document, "run_id": document["run_id"] + "-file",
+            "sink": {"type": "file", "config": {"filename": str(filename)}}}
+
+
+def emitted_dataset_urns(path: Path) -> List[str]:
+    """The dataset URNs a recipe's file sink holds as entities (not as upstreams).
+
+    An entity is named by ``entityUrn`` on a change proposal, or by ``urn`` on a
+    snapshot; an upstream sits under ``dataset`` and is not counted.
+    """
+    found = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in ("entityUrn", "urn") and isinstance(v, str) and v.startswith("urn:li:dataset:"):
+                    found.add(v)
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(json.loads(path.read_text(encoding="utf-8")))
+    return sorted(found)
+
+
+def write_recipe(path: Path, document: Dict[str, Any]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(canonical(document), encoding="utf-8")
+    return path
+
+
+def ingest_command(cli: Path, recipe: Path) -> List[str]:
+    return [str(cli), "ingest", "-c", str(recipe)]
+
+
+def rollback_command(cli: Path, run_id: str) -> List[str]:
+    return [str(cli), "ingest", "rollback", "--run-id", run_id, "-f"]
+
+
+def cli_env(server: str, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    require_loopback(server)
+    env = dict(os.environ if base is None else base)
+    env["DATAHUB_GMS_URL"] = server
+    env["DATAHUB_TELEMETRY_ENABLED"] = "false"
+    env.pop("DATAHUB_GMS_TOKEN", None)
+    return env
+
+
+def run_cli(argv: List[str], env: Dict[str, str], log: Path, timeout: float = 900) -> None:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab") as fh:
+        proc = subprocess.run(argv, env=env, stdout=fh, stderr=subprocess.STDOUT,
+                              timeout=timeout, check=False)
+    if proc.returncode != 0:
+        tail = "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-40:])
+        raise HarnessError(f"{' '.join(argv[1:3])} exited {proc.returncode}; log {log}\n{tail}")
+
+
+def compare_recording(recorded: Path, observed: Dict[str, Any],
+                      out_dir: Optional[Path]) -> Optional[str]:
+    text = canonical(observed)
+    out_path: Optional[Path] = None
+    if out_dir is not None:
+        out_path = out_dir / recorded.name
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+    if not recorded.exists():
+        where = str(out_path) if out_path else "nowhere (DAGTOOLS_CHAR_OUT unset)"
+        return f"no recording at {recorded}; the observed record was written to {where}"
+    old = recorded.read_text(encoding="utf-8")
+    if old == text:
+        return None
+    lines = list(difflib.unified_diff(old.splitlines(), text.splitlines(),
+                                      fromfile=f"recorded/{recorded.name}",
+                                      tofile=f"observed/{recorded.name}", n=3, lineterm=""))
+    if len(lines) > DIFF_CAP:
+        cut = len(lines) - DIFF_CAP
+        lines = lines[:DIFF_CAP] + [f"... {cut} more diff lines cut"]
+    return (f"changed: {recorded} differs from what DataHub holds now "
+            f"(a change, not a judgement)\n" + "\n".join(lines))
+
+
+def server_info(recording: Dict[str, Any], observed: Dict[str, Any]) -> Optional[str]:
+    diffs = [f"{k}: {recording.get(k)} -> {observed.get(k)}"
+             for k in ("server", "client") if observed.get(k) != recording.get(k)]
+    if not diffs:
+        return None
+    return "version differs (" + "; ".join(diffs) + ")"
