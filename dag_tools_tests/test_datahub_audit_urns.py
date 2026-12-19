@@ -583,3 +583,35 @@ def test_cli_page_limit_exits_2_with_a_clear_error_and_writes_nothing(monkeypatc
     res, out = _audit(tmp_path, "--page-size", "1", "--max-pages", "1")
     assert res.exit_code == 2 and not out.exists()
     assert "--max-pages" in res.output and "--platform or --domain" in res.output
+
+
+JOB = "urn:li:dataJob:(urn:li:dataFlow:(dagster,harbor_flow,PROD),harbor_job)"
+
+
+def _with_job_upstream(n: Dict[str, Any]) -> Dict[str, Any]:
+    """A dataset's upstream lineage also lists the job that writes it."""
+    n["upstream"]["relationships"].append({"entity": {"urn": JOB, "type": "DATA_JOB"}})
+    n["upstream"]["total"] += 1
+    return n
+
+
+def test_a_job_upstream_is_counted_not_fetched_and_not_an_edge():
+    up = node("postgres", "shop.public.x")
+    n = _with_job_upstream(node("postgres", "shop.public.orders", upstream=[up["urn"]]))
+    fake = Fake([page([n, up])])
+    res = read_catalog(GraphQLReader(SERVER, None, transport=fake))
+    assert res.edges == [(up["urn"], n["urn"])]
+    assert res.non_dataset_upstreams == 1
+    assert not [c for c in fake.calls if c["req"]["query"] == queries.GET_DATASET]
+    report = audit(res.records, res.edges, res.extra_records, res.warnings,
+                   res.truncated_lineage, res.non_dataset_upstreams)
+    assert report.counts()["non_dataset_upstreams"] == 1
+    assert report.dead_end_edges == [] and report.is_clean
+
+
+def test_cli_line_counts_job_upstreams(monkeypatch, tmp_path):
+    _patch(monkeypatch, Fake([page([_with_job_upstream(node("postgres", "shop.public.orders"))])]))
+    res, out = _audit(tmp_path)
+    assert res.exit_code == 0, res.output
+    assert "non_dataset_upstreams=1" in res.output
+    assert json.loads(out.read_text())["counts"]["non_dataset_upstreams"] == 1

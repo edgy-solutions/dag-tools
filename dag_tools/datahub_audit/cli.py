@@ -84,7 +84,7 @@ def audit_urns(
             domains=set(domain) if domain else None,
         )
         report = audit(result.records, result.edges, result.extra_records, result.warnings,
-                       result.truncated_lineage)
+                       result.truncated_lineage, result.non_dataset_upstreams)
     except (ReadError, ValueError) as exc:
         typer.echo(f"error: could not read the catalog: {exc}", err=True)
         raise typer.Exit(2)
@@ -94,7 +94,8 @@ def audit_urns(
         f"datasets={c['datasets_read']} edges={c['edges_read']} "
         f"split_groups={c['split_groups']} dead_end_edges={c['dead_end_edges']} "
         f"warnings={c['warnings']} lineage_cut_short={c['lineage_cut_short']} "
-        f"upstream_edges_skipped={c['upstream_edges_skipped']} out={out}"
+        f"upstream_edges_skipped={c['upstream_edges_skipped']} "
+        f"non_dataset_upstreams={c['non_dataset_upstreams']} out={out}"
     )
     raise typer.Exit(0 if report.is_clean else 1)
 
