@@ -67,34 +67,31 @@ def _component_yaml(path: Path, type_name: str, attributes: Dict[str, Any]) -> N
     (path / "component.yaml").write_text(json.dumps({"type": type_name, "attributes": attributes}))
 
 
-def _postgres_project(root: Path) -> Path:
-    """A defs folder as a deployment writes it: dlt Postgres -> ClickHouse, dbt on ClickHouse, lineage."""
+def _new_defs(root: Path) -> Path:
+    """An empty project package with a defs folder, found through dg.toml (the dbt
+    component keeps its state under the project)."""
     pkg = "char_" + uuid.uuid4().hex[:8]
     defs = root / pkg / "defs"
-    (root / pkg).mkdir(parents=True)
+    defs.mkdir(parents=True)
     (root / pkg / "__init__.py").write_text("")
-    (defs).mkdir(parents=True)
     (defs / "__init__.py").write_text("")
-    # The dbt component keeps state under the project, found through this file.
     (root / "dg.toml").write_text(f'directory_type = "project"\n\n[project]\nroot_module = "{pkg}"\n')
+    return defs
 
-    dbt_dir = root / "dbt_clickhouse"
-    shutil.copytree(HERE / "fixtures" / "dbt_clickhouse", dbt_dir)
 
-    _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
-        "source_config": {
-            "type": "sql_database", "drivername": "postgresql",
-            "host": "127.0.0.1", "port": 55434, "username": "char", "password": "char",
-            "database": "char_src", "schema": "harbor",
-        },
-        "dest_config": {
-            "type": "clickhouse", "drivername": "clickhouse",
-            "host": "127.0.0.1", "port": 59000, "http_port": 58123, "secure": 0,
-            "username": "char", "password": "char", "database": "char_wh",
-            "destination": {},
-        },
-        "pipelines": {"harbor_landing": {"sources": ["crates", "DockShifts"], "dest_schema": "landing"}},
-    })
+CLICKHOUSE_DEST: Dict[str, Any] = {
+    "type": "clickhouse", "drivername": "clickhouse",
+    "host": "127.0.0.1", "port": 59000, "http_port": 58123, "secure": 0,
+    "username": "char", "password": "char", "database": "char_wh",
+    "destination": {},
+}
+
+
+def _dbt_and_lineage(root: Path, defs: Path, fixture: str) -> None:
+    """The dbt project on ClickHouse (it publishes through its own `datahub ingest`),
+    then the lineage component, as a deployment writes them."""
+    dbt_dir = root / fixture
+    shutil.copytree(HERE / "fixtures" / fixture, dbt_dir)
     _component_yaml(defs / "b_dbt", "dag_tools.components.dbt_project.CustomDbtProjectComponent", {
         "project": str(dbt_dir),
         "datahub_config": {"server": GMS},
@@ -103,7 +100,6 @@ def _postgres_project(root: Path) -> Path:
         "datahub_config": {"server": GMS},
         "default_status": "RUNNING",
     })
-
     env = dict(os.environ, DBT_PROFILES_DIR=str(dbt_dir))
     parsed = subprocess.run(
         ["dbt", "parse", "--project-dir", str(dbt_dir), "--profiles-dir", str(dbt_dir)],
@@ -112,20 +108,26 @@ def _postgres_project(root: Path) -> Path:
     if parsed.returncode != 0:
         pytest.fail("dbt parse failed:\n" + (parsed.stdout + parsed.stderr)[-4000:], pytrace=False)
     os.environ["DBT_PROFILES_DIR"] = str(dbt_dir)
-    return defs
 
 
-def _new_defs(root: Path) -> Path:
-    pkg = "char_" + uuid.uuid4().hex[:8]
-    defs = root / pkg / "defs"
-    defs.mkdir(parents=True)
-    (root / pkg / "__init__.py").write_text("")
-    (defs / "__init__.py").write_text("")
+def _postgres_project(root: Path) -> Path:
+    """dlt Postgres -> ClickHouse, dbt on ClickHouse, lineage."""
+    defs = _new_defs(root)
+    _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
+        "source_config": {
+            "type": "sql_database", "drivername": "postgresql",
+            "host": "127.0.0.1", "port": 55434, "username": "char", "password": "char",
+            "database": "char_src", "schema": "harbor",
+        },
+        "dest_config": CLICKHOUSE_DEST,
+        "pipelines": {"harbor_landing": {"sources": ["crates", "DockShifts"], "dest_schema": "landing"}},
+    })
+    _dbt_and_lineage(root, defs, "dbt_clickhouse")
     return defs
 
 
 def _mssql_project(root: Path) -> Path:
-    """A defs folder as a deployment writes it: dlt SQL Server -> ClickHouse, lineage."""
+    """dlt SQL Server -> ClickHouse, dbt on ClickHouse, lineage."""
     defs = _new_defs(root)
     _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
         "source_config": {
@@ -134,18 +136,10 @@ def _mssql_project(root: Path) -> Path:
             "database": "char_ms", "schema": "yard",
             "driver": "ODBC Driver 18 for SQL Server", "TrustServerCertificate": "yes",
         },
-        "dest_config": {
-            "type": "clickhouse", "drivername": "clickhouse",
-            "host": "127.0.0.1", "port": 59000, "http_port": 58123, "secure": 0,
-            "username": "char", "password": "char", "database": "char_wh",
-            "destination": {},
-        },
+        "dest_config": CLICKHOUSE_DEST,
         "pipelines": {"yard_landing": {"sources": ["cranes", "GateLogs"], "dest_schema": "yard"}},
     })
-    _component_yaml(defs / "c_lineage", "dag_tools.components.datahub_lineage.DatahubLineageComponent", {
-        "datahub_config": {"server": GMS},
-        "default_status": "RUNNING",
-    })
+    _dbt_and_lineage(root, defs, "dbt_mssql")
     return defs
 
 
