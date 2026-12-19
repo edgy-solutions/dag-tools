@@ -205,6 +205,9 @@ def _superset_objects() -> None:
 PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project}
 # What a job builds beside DataHub after dag-tools has published and the baseline is read.
 AFTER_BASELINE = {"superset": _superset_objects}
+# Entities whose emitted references are recorded. Superset datasets too: the upstream a
+# Superset dataset names may not be in the catalog, and then no edge shows.
+REFERENCE_TYPES = {"superset": ("chart", "dashboard", "dataset")}
 
 
 def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
@@ -340,7 +343,7 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
             to_file = harness.write_recipe(work / f"{run_id}.file.json", harness.file_sink_document(doc, sink))
             harness.run_cli(harness.ingest_command(cli, to_file), env, log)
             emitted = harness.emitted_dataset_urns(sink)
-            references = harness.emitted_references(sink)
+            references = harness.emitted_references(sink, REFERENCE_TYPES.get(JOB, ("chart", "dashboard")))
             # Then into DataHub: what that does to the catalog dag-tools published.
             recipe = harness.write_recipe(work / f"{run_id}.json", doc)
             harness.run_cli(harness.ingest_command(cli, recipe), env, log)

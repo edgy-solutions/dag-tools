@@ -214,9 +214,9 @@ REFERENCED = ("urn:li:dataset:", "urn:li:chart:", "urn:li:dashboard:")
 
 
 def emitted_references(path: Path, entity_types: Iterable[str] = ("chart", "dashboard")) -> Dict[str, List[str]]:
-    """For each chart or dashboard a recipe's file sink holds, the datasets, charts and
-    dashboards its aspects name: the chain past the datasets, which the catalog read
-    (datasets only) does not show."""
+    """For each entity of the given types a recipe's file sink holds, the datasets, charts
+    and dashboards its aspects name: the chain past the datasets, and upstreams that are
+    not in the catalog, which the catalog read (datasets and their edges) does not show."""
     prefixes = tuple(f"urn:li:{t}:" for t in entity_types)
     refs: Dict[str, Set[str]] = {}
 

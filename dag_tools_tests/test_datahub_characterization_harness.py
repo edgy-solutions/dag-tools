@@ -240,6 +240,7 @@ def test_emitted_references_names_what_charts_and_dashboards_point_at(tmp_path):
     ds = "urn:li:dataset:(urn:li:dataPlatform:superset,quarry.yard.sand,PROD)"
     chart = "urn:li:chart:(superset,7)"
     dash = "urn:li:dashboard:(superset,3)"
+    up = "urn:li:dataset:(urn:li:dataPlatform:clickhouse,quarry.yard.sand,PROD)"
     events = [
         {"entityType": "chart", "entityUrn": chart, "aspectName": "chartInfo",
          "aspect": {"json": {"inputs": [{"string": ds}],
@@ -248,11 +249,14 @@ def test_emitted_references_names_what_charts_and_dashboards_point_at(tmp_path):
             "urn": dash, "aspects": [{"com.linkedin.pegasus2avro.dashboard.DashboardInfo": {
                 "charts": [chart], "title": "t"}}]}}},
         {"entityType": "dataset", "entityUrn": ds, "aspectName": "status"},
+        {"entityType": "dataset", "entityUrn": ds, "aspectName": "upstreamLineage",
+         "aspect": {"json": {"upstreams": [{"dataset": up, "type": "VIEW"}]}}},
         {"entityType": "container", "entityUrn": "urn:li:container:abc", "aspect": {"json": {"x": ds}}},
     ]
     path = tmp_path / "sink.json"
     path.write_text(json.dumps(events))
     assert h.emitted_references(path) == {chart: [ds], dash: [chart]}
+    assert h.emitted_references(path, ("chart", "dashboard", "dataset")) == {chart: [ds], dash: [chart], ds: [up]}
 
 
 def _obs(*urns: str, removed: Tuple[str, ...] = ()) -> Dict[str, Any]:
