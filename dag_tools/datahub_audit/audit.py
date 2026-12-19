@@ -34,6 +34,8 @@ class ReadResult:
     extra_records: List[DatasetRecord]
     warnings: List[str]
     truncated_lineage: List[Dict[str, Any]] = field(default_factory=list)
+    # Upstreams that are not datasets (a dataJob, for one): counted, not followed.
+    non_dataset_upstreams: int = 0
 
 
 @dataclass
@@ -45,6 +47,7 @@ class AuditReport:
     warnings: List[str]
     out_of_scope_endpoints: int = 0
     truncated_lineage: List[Dict[str, Any]] = field(default_factory=list)
+    non_dataset_upstreams: int = 0
     datasets: List[Dict[str, Any]] = field(default_factory=list)
     edges: List[List[str]] = field(default_factory=list)
 
@@ -65,6 +68,7 @@ class AuditReport:
             "split_groups": len(self.split_groups),
             "dead_end_edges": len(self.dead_end_edges),
             "out_of_scope_endpoints": self.out_of_scope_endpoints,
+            "non_dataset_upstreams": self.non_dataset_upstreams,
             "warnings": len(self.warnings),
             "lineage_cut_short": len(self.truncated_lineage),
             "upstream_edges_skipped": sum(
@@ -135,6 +139,7 @@ def read_catalog(
         clause.append({"field": "domains", "values": sorted(domains)})
     or_filters = [{"and": clause}] if clause else None
     truncated: List[Dict[str, Any]] = []
+    non_dataset = 0
     scroll_ids_used: Set[str] = set()
     pages_read = 0
     while True:
@@ -159,6 +164,11 @@ def read_catalog(
             lineage = node.get("upstream") or {}
             for rel in lineage.get("relationships") or []:
                 up = ((rel or {}).get("entity") or {}).get("urn")
+                if up and not up.startswith("urn:li:dataset:"):
+                    # A dataset's upstream lineage also lists the jobs that write it;
+                    # `dataset(urn:)` has no answer for those, so they are not endpoints.
+                    non_dataset += 1
+                    continue
                 if up:
                     rec.upstream_urns.append(up)
                     edges.append((up, urn))
@@ -186,7 +196,7 @@ def read_catalog(
     for urn in sorted({e for pair in edges for e in pair} - seen):
         data = reader.read(queries.GET_DATASET, {"urn": urn})
         extra.append(_record(urn, data.get("dataset")))
-    return ReadResult(records, edges, extra, warnings, truncated)
+    return ReadResult(records, edges, extra, warnings, truncated, non_dataset)
 
 
 def _entry(r: DatasetRecord) -> Dict[str, Any]:
@@ -200,6 +210,7 @@ def audit(
     extra_records: List[DatasetRecord],
     warnings: Optional[List[str]] = None,
     truncated_lineage: Optional[List[Dict[str, Any]]] = None,
+    non_dataset_upstreams: int = 0,
 ) -> AuditReport:
     everyone = {r.urn: r for r in [*records, *extra_records]}
     groups: Dict[Tuple[str, str], List[DatasetRecord]] = {}
@@ -249,4 +260,5 @@ def audit(
         out_of_scope_endpoints=len(extra_records), datasets=datasets,
         edges=[[u, d] for u, d in edges],
         truncated_lineage=list(truncated_lineage or []),
+        non_dataset_upstreams=non_dataset_upstreams,
     )

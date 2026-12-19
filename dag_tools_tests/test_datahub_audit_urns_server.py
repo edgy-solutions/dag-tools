@@ -38,6 +38,8 @@ def _urn(platform: str, name: str) -> str:
 PG_A, PG_B = _urn("postgres", "shop.public.Orders"), _urn("postgres", "public.orders")
 CH, CH_EVENTS = _urn("clickhouse", "shop.orders"), _urn("clickhouse", "shop.events")
 GHOST, CUSTOMERS = _urn("postgres", "shop.public.ghost"), _urn("postgres", "crm.public.customers")
+# A job writing PG_B: DataHub lists it among PG_B's upstreams, and it is not a dataset.
+JOB = "urn:li:dataJob:(urn:li:dataFlow:(airflow,shop_flow,PROD),copy_orders)"
 
 
 def _require_loopback(address: str) -> None:
@@ -50,9 +52,9 @@ def _require_loopback(address: str) -> None:
         pytest.fail(f"refusing to run: {address} is not a loopback address", pytrace=False)
 
 
-def _read() -> Tuple[int, int]:
+def _read() -> Tuple[int, int, int]:
     res = read_catalog(GraphQLReader(GMS, None, max_rps=20.0))
-    return len(res.records), len(res.edges)
+    return len(res.records), len(res.edges), res.non_dataset_upstreams
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +63,7 @@ def seeded() -> None:
     from datahub.emitter.mcp import MetadataChangeProposalWrapper
     from datahub.emitter.rest_emitter import DatahubRestEmitter
     from datahub.metadata.schema_classes import (
-        DatasetPropertiesClass, DomainPropertiesClass, DomainsClass,
+        DataJobInputOutputClass, DatasetPropertiesClass, DomainPropertiesClass, DomainsClass,
         StatusClass, UpstreamClass, UpstreamLineageClass, DatasetLineageTypeClass,
     )
 
@@ -78,15 +80,17 @@ def seeded() -> None:
     up = lambda u: UpstreamClass(dataset=u, type=DatasetLineageTypeClass.TRANSFORMED)  # noqa: E731
     emit(CH, UpstreamLineageClass(upstreams=[up(PG_A)]))
     emit(CH_EVENTS, UpstreamLineageClass(upstreams=[up(GHOST)]))
+    emit(JOB, DataJobInputOutputClass(inputDatasets=[PG_A], outputDatasets=[PG_B]))
 
     deadline, last = time.time() + 120, None
     while time.time() < deadline:
         counts = _read()
-        if counts == last and counts[0] >= 6 and counts[1] >= 2:
+        if counts == last and counts[0] >= 6 and counts[1] >= 2 and counts[2] >= 1:
             return
         last = counts
         time.sleep(5)
-    pytest.fail(f"waiting for indexing: wanted >=6 datasets and >=2 edges stable, last saw {last}")
+    pytest.fail("waiting for indexing: wanted >=6 datasets, >=2 edges and >=1 job upstream stable, "
+                f"last saw {last}")
 
 
 def _run(tmp_path: Path, *extra: str) -> Tuple[int, Dict[str, Any]]:
@@ -110,6 +114,9 @@ def test_the_report_has_the_twin_group_the_dead_end_and_the_edge(seeded, tmp_pat
     assert twin and twin[0]["differs_in"] == ["case", "database"]
     assert any(d["upstream"] == GHOST for d in rep["dead_end_edges"])
     assert [PG_A, CH] in rep["edges"]
+    # The job upstream is counted, not read as a dataset (which the server cannot answer).
+    assert rep["counts"]["non_dataset_upstreams"] >= 1
+    assert not any(JOB in pair for pair in rep["edges"])
 
 
 def test_platform_and_domain_scope_the_read(seeded, tmp_path):
