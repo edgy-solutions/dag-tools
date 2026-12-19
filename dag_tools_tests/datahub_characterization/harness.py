@@ -54,6 +54,8 @@ def observe(result: ReadResult) -> Dict[str, Any]:
         "dead_end_edges": report.dead_end_edges,
         "truncated_lineage": result.truncated_lineage,
         "warnings": sorted(result.warnings),
+        # Jobs listed among datasets' upstreams (the Dagster plugin publishes them).
+        "non_dataset_upstreams": result.non_dataset_upstreams,
     }
 
 

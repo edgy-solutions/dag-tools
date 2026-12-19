@@ -40,6 +40,13 @@ def test_observe_sorts_dedups_and_audits():
     assert len(obs["split_groups"]) == 1
     assert obs["split_groups"][0]["differs_in"] == ["env"]
     assert set(h.records_by_urn(res)) == {a.urn, b.urn, twin.urn}
+    assert obs["non_dataset_upstreams"] == 0
+
+
+def test_observe_records_job_upstreams():
+    res = result([rec("alpha.t")])
+    res.non_dataset_upstreams = 2
+    assert h.observe(res)["non_dataset_upstreams"] == 2
 
 
 def test_observe_skips_absent():
