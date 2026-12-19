@@ -714,7 +714,7 @@ def test_a_load_that_fails_after_the_delete_is_repaired_by_the_next_run(tmp_path
         # The window (May 3 on) is deleted and nothing replaced it.
         assert h.ids() == [1, 2]
 
-        # Run 2: the pending package loads first, with no delete; then the new window.
+        # Run 2: loads the pending package only, with no delete and no new extract.
         events.clear()
         real_load = dlt.Pipeline.load
 

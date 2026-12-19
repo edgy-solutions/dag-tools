@@ -13,8 +13,9 @@ dlt pipeline and has no Dagster import, so the asset and the dev loop share it.
 * ``load: window`` deletes the destination rows of the window between the
   normalize and load steps (:func:`window_run`). The window is missing for the
   length of the load step when the load succeeds; when the load fails after the
-  delete, it stays missing until a later run loads (the pending package loads
-  first, with no delete, then the new window).
+  delete, it stays missing until the next run, which loads the pending package
+  instead of extracting (dlt's ``run`` does that) and deletes nothing. The run
+  after it re-reads the window as usual.
 """
 from __future__ import annotations
 
@@ -296,9 +297,10 @@ def window_run(
     With no cap and no window setting this does nothing at all.
 
     The window's rows are missing from the delete until the load finishes. If
-    the load raises after the delete ran, they stay missing until a later run
-    loads: that run loads the pending package first (no delete, its extract
-    did not arm one), then its own window.
+    the load raises after the delete ran, they stay missing until the next
+    run, which loads the pending package instead of extracting and deletes
+    nothing (its extract never armed a delete). The run after that reads the
+    source and deletes its window as usual.
 
     The delete is armed by the FIRST ``extract`` of the pipeline finishing, and
     fires on the next ``load``. A second run on the same pipeline object (a run
