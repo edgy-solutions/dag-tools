@@ -145,33 +145,58 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
         pytest.fail("dag-tools' run failed before anything could be recorded:\n" + "\n".join(lines),
                     pytrace=False)
     failed = sorted(e.step_key or "" for e in failures)
-    datasets = sorted(u for u in sent if u.startswith("urn:li:dataset:"))
+    datasets = sorted(u for u in sent["urns"] if u.startswith("urn:li:dataset:"))
     # Other entities by type only: run-instance URNs carry a run id and differ every run.
-    others = sorted({u.split(":")[2] for u in sent if not u.startswith("urn:li:dataset:")})
+    others = sorted({u.split(":")[2] for u in sent["urns"] if not u.startswith("urn:li:dataset:")})
     return {"dagster_assets": keys, "run_success": result.success, "failed_steps": failed,
-            "sensor_emitted_datasets": datasets, "sensor_emitted_other_types": others}
+            "sensor_emitted_datasets": datasets, "sensor_emitted_other_types": others,
+            # Datasets named in the jobs' input and output lineage.
+            "sensor_job_inputs": sorted({d for _, d in sent["inputs"]}),
+            "sensor_job_outputs": sorted({d for _, d in sent["outputs"]})}
 
 
-def _spy_on_the_emitter(monkeypatch: pytest.MonkeyPatch) -> set:
+def _spy_on_the_emitter(monkeypatch: pytest.MonkeyPatch) -> Dict[str, set]:
     """Records the entity URNs the lineage sensor hands DataHub's emitter, and passes every
     call through unchanged. The dbt component's own `datahub ingest` runs in a subprocess,
     so it is not seen here."""
     from datahub.emitter.rest_emitter import DataHubRestEmitter
 
-    sent: set = set()
+    sent: Dict[str, set] = {"urns": set(), "inputs": set(), "outputs": set()}
+
+    def edges(aspect: Any, plain: str, with_edges: str) -> List[str]:
+        urns = list(getattr(aspect, plain, None) or [])
+        urns += [e.destinationUrn for e in getattr(aspect, with_edges, None) or []]
+        return [u for u in urns if isinstance(u, str)]
 
     def note(item: Any) -> None:
-        urn = getattr(item, "entityUrn", None) or getattr(getattr(item, "proposedSnapshot", None), "urn", None)
-        if isinstance(urn, str):
-            sent.add(urn)
+        snapshot = getattr(item, "proposedSnapshot", None)
+        urn = getattr(item, "entityUrn", None) or getattr(snapshot, "urn", None)
+        if not isinstance(urn, str):
+            return
+        sent["urns"].add(urn)
+        aspects = [getattr(item, "aspect", None), *(getattr(snapshot, "aspects", None) or [])]
+        for aspect in aspects:
+            if type(aspect).__name__ == "DataJobInputOutputClass":
+                sent["inputs"].update((urn, d) for d in edges(aspect, "inputDatasets", "inputDatasetEdges"))
+                sent["outputs"].update((urn, d) for d in edges(aspect, "outputDatasets", "outputDatasetEdges"))
+
+    # The emitter's own parameter names; callers pass them by keyword too.
+    param = {"emit_mcp": "mcp", "emit_mce": "mce", "emit_mcps": "mcps"}
 
     def wrap(name: str) -> None:
         original = getattr(DataHubRestEmitter, name)
 
-        def passthrough(self: Any, item: Any, *args: Any, **kwargs: Any) -> Any:
-            for one in (item if name == "emit_mcps" else [item]):
+        def passthrough(self: Any, *args: Any, **kwargs: Any) -> Any:
+            item = args[0] if args else kwargs.get(param[name])
+            if name == "emit_mcps" and item is not None:
+                item = list(item)
+                if args:
+                    args = (item, *args[1:])
+                else:
+                    kwargs[param[name]] = item
+            for one in (item or []) if name == "emit_mcps" else [item]:
                 note(one)
-            return original(self, item, *args, **kwargs)
+            return original(self, *args, **kwargs)
 
         monkeypatch.setattr(DataHubRestEmitter, name, passthrough)
 
@@ -256,8 +281,11 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     defs_dir = _postgres_project(tmp_path)
     publish = _publish_with_dag_tools(defs_dir, monkeypatch)
-    # The sensor's datasets must be indexed before the baseline is taken.
-    baseline, base_records, base_settled = _settled(present=publish["sensor_emitted_datasets"])
+    # Every dataset the sensor sent, or named in its jobs' lineage, must be indexed before
+    # the baseline is taken.
+    present = {*publish["sensor_emitted_datasets"], *publish["sensor_job_inputs"],
+               *publish["sensor_job_outputs"]}
+    baseline, base_records, base_settled = _settled(present=present)
 
     observed: Dict[str, Any] = {
         "job": JOB,

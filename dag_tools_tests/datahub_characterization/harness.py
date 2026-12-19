@@ -64,7 +64,13 @@ def delta(baseline: Dict[str, Any], after: Dict[str, Any],
           baseline_records: Dict[str, DatasetRecord]) -> Dict[str, Any]:
     b = {d["urn"]: d for d in baseline["datasets"]}
     a = {d["urn"]: d for d in after["datasets"]}
-    added = sorted(set(a) - set(b))
+    added_all = sorted(set(a) - set(b))
+    # Some servers' rollback marks a dataset removed instead of deleting it, so it is still
+    # listed. Those are recorded on their own, not as added.
+    added = [u for u in added_all if not a[u].get("removed")]
+    added_marked_removed = [u for u in added_all if a[u].get("removed")]
+    baseline_marked_removed = sorted(u for u in set(a) & set(b)
+                                     if a[u].get("removed") and not b[u].get("removed"))
     b_edges = {tuple(e) for e in baseline["edges"]}
     a_edges = {tuple(e) for e in after["edges"]}
 
@@ -86,6 +92,8 @@ def delta(baseline: Dict[str, Any], after: Dict[str, Any],
               for u in sorted(set(a) & set(b)) if a[u]["described"] != b[u]["described"]]
     return {
         "added_datasets": added,
+        "added_marked_removed": added_marked_removed,
+        "baseline_marked_removed": baseline_marked_removed,
         "added_edges": [list(e) for e in sorted(a_edges - b_edges)],
         "removed_datasets": sorted(set(b) - set(a)),
         "counterparts": counterparts,

@@ -273,3 +273,48 @@ def test_settle_on_cap_returns_what_it_saw_and_says_so():
                             interval=5.0, cap=30.0, sleep=clock.sleep, clock=clock)
     assert obs == _obs("x", "b")
     assert info == {"timed_out": True, "missing": ["a"], "lingering": ["b"]}
+
+
+def test_delta_keeps_datasets_marked_removed_apart():
+    base, kept = rec("a.t"), rec("b.t")
+    new_gone, kept_gone = rec("c.t"), rec("b.t")
+    new_gone.removed = True
+    kept_gone.removed = True
+    d = _delta([base, kept], [base, kept_gone, new_gone])
+    assert d["added_datasets"] == []
+    assert d["added_marked_removed"] == [new_gone.urn]
+    assert d["baseline_marked_removed"] == [kept.urn]
+    assert d["counterparts"] == {}
+
+
+def test_spy_passes_keyword_and_positional_calls_through(monkeypatch):
+    from datahub.emitter.mcp import MetadataChangeProposalWrapper
+    from datahub.emitter.rest_emitter import DataHubRestEmitter
+    from datahub.metadata.schema_classes import DataJobInputOutputClass, StatusClass
+
+    from dag_tools_tests.test_datahub_characterization import _spy_on_the_emitter
+
+    seen: List[Tuple[str, Any, Any]] = []
+    monkeypatch.setattr(DataHubRestEmitter, "emit_mcp",
+                        lambda self, *a, **k: seen.append(("mcp", a, k)))
+    monkeypatch.setattr(DataHubRestEmitter, "emit_mcps",
+                        lambda self, *a, **k: seen.append(("mcps", a, k)) or 0)
+    sent = _spy_on_the_emitter(monkeypatch)
+
+    ds_a = "urn:li:dataset:(urn:li:dataPlatform:dagster,s.a,PROD)"
+    ds_b = "urn:li:dataset:(urn:li:dataPlatform:dagster,s.b,PROD)"
+    job = "urn:li:dataJob:(urn:li:dataFlow:(dagster,flow,PROD),step)"
+    status = MetadataChangeProposalWrapper(entityUrn=ds_a, aspect=StatusClass(removed=False))
+    lineage = MetadataChangeProposalWrapper(
+        entityUrn=job, aspect=DataJobInputOutputClass(inputDatasets=[ds_a], outputDatasets=[ds_b]))
+    emitter = object.__new__(DataHubRestEmitter)
+    emitter.emit_mcp(mcp=status)
+    emitter.emit_mcp(lineage)
+    emitter.emit_mcps(mcps=iter([status]))
+
+    assert [s[0] for s in seen] == ["mcp", "mcp", "mcps"]
+    assert seen[0][2] == {"mcp": status} and seen[1][1] == (lineage,)
+    assert seen[2][2] == {"mcps": [status]}
+    assert sent["urns"] == {ds_a, job}
+    assert sent["inputs"] == {(job, ds_a)}
+    assert sent["outputs"] == {(job, ds_b)}
