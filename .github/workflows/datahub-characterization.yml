@@ -109,10 +109,13 @@ jobs:
           if odbcinst -q -d -n "ODBC Driver 18 for SQL Server" > /dev/null 2>&1; then
             echo "::notice::ODBC Driver 18 for SQL Server already installed"
           else
-            curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
-              | sudo gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg
-            curl -fsSL "https://packages.microsoft.com/config/ubuntu/$(lsb_release -rs)/prod.list" \
-              | sudo tee /etc/apt/sources.list.d/mssql-release.list
+            # Hosted runners already carry Microsoft's apt repository; add it only when missing.
+            if ! grep -rqs "packages.microsoft.com/ubuntu" /etc/apt/sources.list /etc/apt/sources.list.d/; then
+              curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
+                | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/microsoft-prod.gpg
+              curl -fsSL "https://packages.microsoft.com/config/ubuntu/$(lsb_release -rs)/prod.list" \
+                | sudo tee /etc/apt/sources.list.d/mssql-release.list
+            fi
             sudo apt-get update
             sudo ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18
           fi

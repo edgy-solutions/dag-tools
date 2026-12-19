@@ -239,10 +239,6 @@
           "added_datasets": [],
           "added_edges": [],
           "added_marked_removed": [
-            "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing____dlt_loads,PROD)",
-            "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing____dlt_pipeline_state,PROD)",
-            "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing____dlt_version,PROD)",
-            "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dlt_sentinel_table,PROD)",
             "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
           ],
           "baseline_marked_removed": [],
