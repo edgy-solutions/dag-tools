@@ -43,6 +43,13 @@ MSSQL_BASE: Dict[str, Any] = {
     "profiling": {"enabled": False},
 }
 
+SUPERSET_BASE: Dict[str, Any] = {
+    "connect_uri": "http://127.0.0.1:58088",
+    "username": "char",
+    "password": "char",
+    "provider": "db",
+}
+
 # The variants. "defaults" writes nothing beyond the connection.
 # Not expressible, so not here: leaving the database out of a Postgres URN
 # (the source always names it).
@@ -53,6 +60,17 @@ COMMON_ROWS: List[Row] = [
     ("urns lowercased", {"convert_urns_to_lowercase": True}),
 ]
 
+# Superset names a dataset's upstream "<Superset database name>.<schema>.<table>" on the
+# warehouse's platform; `database_alias` renames that first part, and an empty alias
+# leaves it out. Not here: `convert_urns_to_lowercase` (not a Superset setting, and the
+# config accepts unknown keys silently, so the row would show nothing).
+SUPERSET_ROWS: List[Row] = [
+    ("defaults", {}),
+    ("env DEV", {"env": "DEV"}),
+    ("platform instance", {"platform_instance": "char_inst"}),
+    ("database alias empty", {"database_alias": {"char_house": ""}}),
+]
+
 # job -> [(recipe source type, base settings, rows)]
 JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     # The ClickHouse recipe runs in this job: the same containers and the same
@@ -61,9 +79,13 @@ JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
         ("postgres", POSTGRES_BASE, COMMON_ROWS),
         ("clickhouse", CLICKHOUSE_BASE, COMMON_ROWS),
     ],
-    # SQL Server -> dlt -> ClickHouse; dbt is covered by the postgres job.
     "mssql": [
         ("mssql", MSSQL_BASE, COMMON_ROWS),
         ("clickhouse", CLICKHOUSE_BASE, COMMON_ROWS),
+    ],
+    # The postgres chain, then Superset on the dbt models (datasets, charts, a
+    # dashboard). dag-tools publishes nothing to Superset: only its recipe runs here.
+    "superset": [
+        ("superset", SUPERSET_BASE, SUPERSET_ROWS),
     ],
 }

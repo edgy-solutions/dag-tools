@@ -41,6 +41,7 @@ JOB = os.environ.get("DAGTOOLS_CHAR_JOB", "postgres")
 SERVER_KEY = os.environ.get("DAGTOOLS_CHAR_SERVER_KEY", "local")
 SERVER_TAG = os.environ.get("DAGTOOLS_CHAR_SERVER_TAG", "unknown")
 OUT = os.environ.get("DAGTOOLS_CHAR_OUT")
+SUPERSET = "http://127.0.0.1:58088"
 
 
 def _client_version(python: str) -> str:
@@ -143,7 +144,63 @@ def _mssql_project(root: Path) -> Path:
     return defs
 
 
-PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project}
+def _superset_objects() -> None:
+    """Superset on the postgres job's dbt models, as someone would build it: a database
+    connection to ClickHouse, a physical dataset (`berth_load`) and a virtual one (SQL on
+    `crew_berths`), a chart on each, and a dashboard holding both. Made after dag-tools
+    has published, so the tables exist; dag-tools publishes nothing to Superset."""
+    import requests
+
+    from dag_tools_tests.datahub_characterization import harness
+
+    harness.require_loopback(SUPERSET)
+    s = requests.Session()
+    login = s.post(f"{SUPERSET}/api/v1/security/login", timeout=60,
+                   json={"username": "char", "password": "char", "provider": "db", "refresh": False})
+    login.raise_for_status()
+    s.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
+    csrf = s.get(f"{SUPERSET}/api/v1/security/csrf_token/", timeout=60)
+    csrf.raise_for_status()
+    s.headers.update({"X-CSRFToken": csrf.json()["result"], "Referer": SUPERSET})
+
+    def call(method: str, path: str, body: Dict[str, Any]) -> int:
+        r = s.request(method, f"{SUPERSET}/api/v1/{path}", json=body, timeout=120)
+        if r.status_code >= 300:
+            pytest.fail(f"Superset {method} {path} gave {r.status_code}: {r.text[:2000]}", pytrace=False)
+        return int(r.json().get("id", 0))
+
+    db = call("POST", "database/", {"database_name": "char_house",
+                                    "sqlalchemy_uri": "clickhousedb://char:char@clickhouse:8123/char_marts"})
+    physical = call("POST", "dataset/", {"database": db, "schema": "char_marts", "table_name": "berth_load"})
+    virtual = call("POST", "dataset/", {"database": db, "schema": "char_marts", "table_name": "crew_crates",
+                                        "sql": "SELECT crew, crates FROM char_marts.crew_berths"})
+    dashboard = call("POST", "dashboard/", {"dashboard_title": "Char harbor", "published": True})
+
+    def chart(name: str, dataset: int, groupby: str) -> int:
+        params = {"viz_type": "table", "datasource": f"{dataset}__table", "query_mode": "aggregate",
+                  "groupby": [groupby], "metrics": ["count"], "row_limit": 100}
+        return call("POST", "chart/", {"slice_name": name, "viz_type": "table", "datasource_id": dataset,
+                                       "datasource_type": "table", "params": json.dumps(params),
+                                       "dashboards": [dashboard]})
+
+    charts = [chart("Crates per berth", physical, "berth"), chart("Crates per crew", virtual, "crew")]
+    position: Dict[str, Any] = {
+        "DASHBOARD_VERSION_KEY": "v2",
+        "ROOT_ID": {"type": "ROOT", "id": "ROOT_ID", "children": ["GRID_ID"]},
+        "GRID_ID": {"type": "GRID", "id": "GRID_ID", "children": ["ROW-1"], "parents": ["ROOT_ID"]},
+        "ROW-1": {"type": "ROW", "id": "ROW-1", "children": [f"CHART-{c}" for c in charts],
+                  "parents": ["ROOT_ID", "GRID_ID"], "meta": {"background": "BACKGROUND_TRANSPARENT"}},
+    }
+    for c in charts:
+        position[f"CHART-{c}"] = {"type": "CHART", "id": f"CHART-{c}", "children": [],
+                                  "parents": ["ROOT_ID", "GRID_ID", "ROW-1"],
+                                  "meta": {"chartId": c, "width": 6, "height": 50}}
+    call("PUT", f"dashboard/{dashboard}", {"position_json": json.dumps(position)})
+
+
+PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project}
+# What a job builds beside DataHub after dag-tools has published and the baseline is read.
+AFTER_BASELINE = {"superset": _superset_objects}
 
 
 def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
@@ -279,6 +336,7 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
             to_file = harness.write_recipe(work / f"{run_id}.file.json", harness.file_sink_document(doc, sink))
             harness.run_cli(harness.ingest_command(cli, to_file), env, log)
             emitted = harness.emitted_dataset_urns(sink)
+            references = harness.emitted_references(sink)
             # Then into DataHub: what that does to the catalog dag-tools published.
             recipe = harness.write_recipe(work / f"{run_id}.json", doc)
             harness.run_cli(harness.ingest_command(cli, recipe), env, log)
@@ -287,6 +345,8 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
             row["settled"] = settled
             row["emitted"] = {u: ("also published by dag-tools" if u in base_records else "recipe only")
                               for u in emitted}
+            if references:
+                row["emitted_references"] = references
             harness.run_cli(harness.rollback_command(cli, run_id), env, log)
             recipe_only = [u for u in emitted if u not in base_records]
             rolled, rolled_records, rolled_settled = _settled(absent=recipe_only)
@@ -317,6 +377,8 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     present = {*publish["sensor_emitted_datasets"], *publish["sensor_job_inputs"],
                *publish["sensor_job_outputs"]}
     baseline, base_records, base_settled = _settled(present=present)
+    if JOB in AFTER_BASELINE:
+        AFTER_BASELINE[JOB]()
 
     observed: Dict[str, Any] = {
         "job": JOB,

@@ -210,6 +210,42 @@ def emitted_dataset_urns(path: Path) -> List[str]:
     return sorted(found)
 
 
+REFERENCED = ("urn:li:dataset:", "urn:li:chart:", "urn:li:dashboard:")
+
+
+def emitted_references(path: Path, entity_types: Iterable[str] = ("chart", "dashboard")) -> Dict[str, List[str]]:
+    """For each chart or dashboard a recipe's file sink holds, the datasets, charts and
+    dashboards its aspects name: the chain past the datasets, which the catalog read
+    (datasets only) does not show."""
+    prefixes = tuple(f"urn:li:{t}:" for t in entity_types)
+    refs: Dict[str, Set[str]] = {}
+
+    def urns_in(node: Any, out: Set[str]) -> None:
+        if isinstance(node, str):
+            if node.startswith(REFERENCED):
+                out.add(node)
+        elif isinstance(node, dict):
+            for v in node.values():
+                urns_in(v, out)
+        elif isinstance(node, list):
+            for v in node:
+                urns_in(v, out)
+
+    for event in json.loads(path.read_text(encoding="utf-8")):
+        if not isinstance(event, dict):
+            continue
+        urn, body = event.get("entityUrn"), {k: v for k, v in event.items() if k != "entityUrn"}
+        if urn is None and isinstance(event.get("proposedSnapshot"), dict):
+            snapshot = next(iter(event["proposedSnapshot"].values()), {})
+            urn, body = snapshot.get("urn"), snapshot.get("aspects", [])
+        if not isinstance(urn, str) or not urn.startswith(prefixes):
+            continue
+        found = refs.setdefault(urn, set())
+        urns_in(body, found)
+        found.discard(urn)
+    return {u: sorted(r) for u, r in sorted(refs.items())}
+
+
 def write_recipe(path: Path, document: Dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(canonical(document), encoding="utf-8")
