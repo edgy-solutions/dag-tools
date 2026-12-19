@@ -23,6 +23,8 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 import dlt
 from dagster import AssetKey, AssetSpec, MaterializeResult
 
+from dag_tools.asset_wrappers.dlt_heal import ResourceTables
+from dag_tools.asset_wrappers.dlt_heal_run import heal_before_run
 from dag_tools.asset_wrappers.ingest_runs import message_digest
 from dag_tools.asset_wrappers.source_kinds import SourceKind, register_source_kind
 from dag_tools.systemlink import events as ev
@@ -326,6 +328,17 @@ def build_systemlink_source(
 # --------------------------------------------------------------------------- the kind
 
 
+def _build_backfill_pipeline(pipeline: Any, config: Any) -> Any:
+    """The second pipeline backfill runs on: same dataset and tables, its own state."""
+    return dlt.pipeline(
+        pipeline_name=f"{config.name}_backfill",
+        dataset_name=pipeline.dataset_name,
+        destination=pipeline.destination,
+        staging=pipeline.staging,
+        progress="log",
+    )
+
+
 def _decorate(events: Iterator[Any], extra: Dict[AssetKey, Dict[str, Any]]):
     for event in events:
         key = getattr(event, "asset_key", None)
@@ -543,6 +556,12 @@ class SystemLinkKind(SourceKind):
         mode = "backfill" if tags.get(MODE_TAG) == "backfill" else "incremental"
         restart = str(tags.get(RESTART_TAG, "")).lower() == "true"
 
+        selected = _selected_names(context, prefix, names)
+        data_names = [n for n in selected if n != INGEST]
+        # Before the client and the try block: a HealCheckError must stop the run before any load,
+        # and the ingest row is a load.
+        backfill_pipeline = self._heal_backfill(pipeline, config, data_names)
+
         api_key = _env_value(cfg.connection.api_key_env, "SystemLink API key")
         operator_key = None
         if cfg.operator.store == "pseudonym":
@@ -558,22 +577,12 @@ class SystemLinkKind(SourceKind):
             events=events,
         )
         del api_key
-        selected = _selected_names(context, prefix, names)
-        data_names = [n for n in selected if n != INGEST]
         started = _now()
         failure: Optional[BaseException] = None
         rt: Optional[Runtime] = None
         try:
             parts = load_seeds(cfg.seed)
-            run_pipeline = pipeline
-            if mode == "backfill":
-                run_pipeline = dlt.pipeline(
-                    pipeline_name=f"{config.name}_backfill",
-                    dataset_name=pipeline.dataset_name,
-                    destination=pipeline.destination,
-                    staging=pipeline.staging,
-                    progress="log",
-                )
+            run_pipeline = backfill_pipeline if mode == "backfill" else pipeline
             known = read_known(run_pipeline, table_name(prefix, RESULTS), events)
             rt = Runtime(cfg, prefix, client, parts, known, mode, operator_key)
             if data_names:
@@ -598,6 +607,43 @@ class SystemLinkKind(SourceKind):
                 logger.exception("could not record the ingest run of a failed run")
         if failure is not None:
             raise failure
+
+    @staticmethod
+    def _heal_backfill(pipeline, config, data_names) -> Any:
+        """Build the backfill pipeline and heal its record of loaded parts. Returns the pipeline.
+
+        The backfill pipeline keeps ``completed_parts`` in the ``results`` resource state, and that
+        list covers every data table of a part. So the data tables are healed as ONE unit owned by
+        ``results``: if any is missing or emptied, ``results`` is dropped and every part reloads.
+        The table list comes from the source definition (root tables only; a dropped root takes its
+        nested tables with it), not from the pipeline's stored schema: a backfill whose rows were all
+        already known loads state only, so the newest stored schema of that name can hold no data
+        table at all and a schema-based check would see nothing.
+        """
+        backfill = _build_backfill_pipeline(pipeline, config)
+        settings = getattr(config, "heal", None)
+        if settings is None or not settings.enabled or not data_names:
+            return backfill
+        skipped = {e.lower() for e in getattr(config, "heal_excluded", ())}
+
+        def table_of(n: str) -> str:
+            return _normalize_table(table_name(config.table_prefix, n))
+
+        def opted_out(n: str) -> bool:
+            return n.lower() in skipped
+
+        if opted_out(RESULTS):
+            return backfill
+        roots = tuple(table_of(n) for n in data_names if not opted_out(n))
+        healed = heal_before_run(
+            backfill, SOURCE_NAME, [RESULTS], settings,
+            progress_keys=("incremental", "completed_parts"),
+            tables={RESULTS: ResourceTables(root=roots)},
+        )
+        if healed:
+            logger.warning("pipeline %r: healed %s", backfill.pipeline_name, healed)
+        pipeline.activate()  # building the backfill pipeline made it the active one
+        return backfill
 
     def _incremental(self, context, dlt_resource, pipeline, rt, config, run_kwargs, data_names):
         cfg, prefix = rt.cfg, rt.prefix

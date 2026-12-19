@@ -43,7 +43,15 @@ it back are named.
 - **Not verified by anyone** against a real ClickHouse server: the existence check (`get_storage_tables`), the
   `EXISTS` emptiness probe and the drop were run on DuckDB only.
 - **Known limits:**
-  - The systemlink backfill pipeline (`<name>_backfill`) is not healed in this change; to follow in a separate change.
+  - The systemlink backfill pipeline (`<name>_backfill`) is healed too, in both modes (backfill and incremental), before the
+    client is built and before the ingest row. Its progress is `completed_parts` in the `results` resource state, which covers every
+    data table of a part, so the data tables are checked as one unit owned by `results`: any missing (or emptied, under
+    `empty_tables`) root table drops `results` on that pipeline and every part reloads. The table list comes from the source
+    definition (root tables only), not the stored schema, because a backfill whose rows were all known stores state under a schema
+    with no data table. Signature change, additive: `heal_before_run` gains optional keywords `progress_keys` (default
+    `("incremental",)`) and `tables` (default `None`: the stored schema, as before); `resources_with_cursor` gains `progress_keys`.
+    No export or default changed. Affected: systemlink pipelines with a `heal:` block now cost one state restore per run for the
+    backfill pipeline, and a failed check there fails the run closed before any load, naming both ways off.
   - Paths that build or run a dlt pipeline without `instantiate_assets` / `DltRunnable.run` are not healed, and are
     neither wired nor refused: `dag_tools.components.otel_api_sync.component:OtelApiSyncComponent._build_extraction_assets`
     (own `dlt.pipeline` and `dlt_assets_with_io_managers`). `restate_dlt_sync.component:RestateDltSyncComponent.build_defs`
