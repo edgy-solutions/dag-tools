@@ -125,7 +125,10 @@ def build_runnables_from_defs(
     # deployed asset does.
     raw_table_config = attrs.pop("table_config", None) or {}
     if raw_table_config:
-        from dag_tools.components.restate_dlt_sync.component import build_table_hints
+        from dag_tools.components.restate_dlt_sync.component import (
+            build_incremental_settings,
+            build_table_hints,
+        )
         from dag_tools.components.restate_dlt_sync.config import TableSpec
 
         specs = {
@@ -134,6 +137,11 @@ def build_runnables_from_defs(
             if name in sources
         }
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
+        incremental = build_incremental_settings(
+            specs, attrs["hints"], (attrs.get("pipeline_kwargs") or {}).get("write_disposition")
+        )
+        if incremental:
+            attrs["incremental_settings"] = incremental
         from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
 
         attrs["heal_excluded"] = heal_exclusions(pipeline, specs, attrs.get("heal"))
