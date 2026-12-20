@@ -132,6 +132,14 @@
         "upstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___gate_logs,PROD)"
       }
     ],
+    "declared_inputs": {
+      "dlt/char_wh/yard___cranes": {
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "not published"
+      },
+      "dlt/char_wh/yard___gatelogs": {
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)": "not published"
+      }
+    },
     "edges": [
       [
         "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_marts.bay_lifts,PROD)",

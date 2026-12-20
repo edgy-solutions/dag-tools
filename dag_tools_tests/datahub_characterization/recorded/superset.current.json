@@ -132,6 +132,14 @@
         "upstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___dock_shifts,PROD)"
       }
     ],
+    "declared_inputs": {
+      "dlt/char_wh/landing___crates": {
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "not published"
+      },
+      "dlt/char_wh/landing___dockshifts": {
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)": "not published"
+      }
+    },
     "edges": [
       [
         "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_marts.berth_load,PROD)",
