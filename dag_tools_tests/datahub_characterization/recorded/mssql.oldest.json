@@ -37,16 +37,6 @@
         "urn": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)"
       },
       {
-        "described": false,
-        "removed": false,
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.GateLogs,PROD)"
-      },
-      {
-        "described": false,
-        "removed": false,
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)"
-      },
-      {
         "described": true,
         "removed": false,
         "urn": "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.bay_lifts,PROD)"
@@ -80,6 +70,16 @@
         "described": true,
         "removed": false,
         "urn": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___gate_logs,PROD)"
+      },
+      {
+        "described": false,
+        "removed": false,
+        "urn": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+      },
+      {
+        "described": false,
+        "removed": false,
+        "urn": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
       }
     ],
     "dead_end_edges": [
@@ -94,24 +94,6 @@
         "group_urns": [],
         "stub": "upstream",
         "upstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_marts.bay_lifts,PROD)"
-      },
-      {
-        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)",
-        "group_urns": [],
-        "stub": "upstream",
-        "upstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.GateLogs,PROD)"
-      },
-      {
-        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)",
-        "group_urns": [],
-        "stub": "upstream",
-        "upstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)"
-      },
-      {
-        "downstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___cranes,PROD)",
-        "group_urns": [],
-        "stub": "upstream",
-        "upstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)"
       },
       {
         "downstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.gate_bays,PROD)",
@@ -130,14 +112,32 @@
         "group_urns": [],
         "stub": "downstream",
         "upstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___gate_logs,PROD)"
+      },
+      {
+        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)",
+        "group_urns": [],
+        "stub": "upstream",
+        "upstream": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+      },
+      {
+        "downstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___cranes,PROD)",
+        "group_urns": [],
+        "stub": "upstream",
+        "upstream": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+      },
+      {
+        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)",
+        "group_urns": [],
+        "stub": "upstream",
+        "upstream": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
       }
     ],
     "declared_inputs": {
       "dlt/char_wh/yard___cranes": {
-        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "not published"
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "published"
       },
       "dlt/char_wh/yard___gatelogs": {
-        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)": "not published"
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)": "published"
       }
     },
     "edges": [
@@ -152,18 +152,6 @@
       [
         "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.bay_lifts,PROD)"
-      ],
-      [
-        "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.GateLogs,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)"
-      ],
-      [
-        "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)"
-      ],
-      [
-        "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___cranes,PROD)"
       ],
       [
         "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.bay_lifts,PROD)",
@@ -188,6 +176,18 @@
       [
         "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___gate_logs,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:dbt,char_marts.gate_bays,PROD)"
+      ],
+      [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)"
+      ],
+      [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.yard___cranes,PROD)"
+      ],
+      [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)"
       ]
     ],
     "failed_steps": [],
@@ -196,11 +196,11 @@
     "sensor_emitted_datasets": [
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.GateLogs,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.bay_lifts,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.gate_bays,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.yard___gate_logs,PROD)"
+      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.yard___gate_logs,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
     ],
     "sensor_emitted_other_types": [
       "dataFlow",
@@ -210,10 +210,10 @@
     "sensor_job_inputs": [
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gatelogs,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.GateLogs,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_ms.yard.cranes,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.bay_lifts,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.yard___gate_logs,PROD)"
+      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.yard___gate_logs,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
     ],
     "sensor_job_outputs": [
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___cranes,PROD)",
@@ -240,15 +240,11 @@
           "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___dlt_sentinel_table,PROD)"
         ],
         "added_edges": [],
-        "added_marked_removed": [
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-        ],
+        "added_marked_removed": [],
         "after_rollback": {
           "added_datasets": [],
           "added_edges": [],
-          "added_marked_removed": [
-            "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-          ],
+          "added_marked_removed": [],
           "baseline_marked_removed": [],
           "counterparts": {},
           "removed_datasets": [],
@@ -313,15 +309,11 @@
           "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___gate_logs,DEV)"
         ],
         "added_edges": [],
-        "added_marked_removed": [
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-        ],
+        "added_marked_removed": [],
         "after_rollback": {
           "added_datasets": [],
           "added_edges": [],
-          "added_marked_removed": [
-            "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-          ],
+          "added_marked_removed": [],
           "baseline_marked_removed": [],
           "counterparts": {},
           "removed_datasets": [],
@@ -404,15 +396,11 @@
           "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_inst.char_wh.yard___gate_logs,PROD)"
         ],
         "added_edges": [],
-        "added_marked_removed": [
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-        ],
+        "added_marked_removed": [],
         "after_rollback": {
           "added_datasets": [],
           "added_edges": [],
-          "added_marked_removed": [
-            "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-          ],
+          "added_marked_removed": [],
           "baseline_marked_removed": [],
           "counterparts": {},
           "removed_datasets": [],
@@ -491,9 +479,7 @@
           "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___dlt_sentinel_table,PROD)"
         ],
         "added_edges": [],
-        "added_marked_removed": [
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-        ],
+        "added_marked_removed": [],
         "after_rollback": {
           "added_datasets": [],
           "added_edges": [],
@@ -501,8 +487,7 @@
             "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard____dlt_loads,PROD)",
             "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard____dlt_pipeline_state,PROD)",
             "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard____dlt_version,PROD)",
-            "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___dlt_sentinel_table,PROD)",
-            "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+            "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.yard___dlt_sentinel_table,PROD)"
           ],
           "baseline_marked_removed": [],
           "counterparts": {},
@@ -562,8 +547,7 @@
     "mssql": {
       "defaults": {
         "added_datasets": [
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,PROD)",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,PROD)"
         ],
         "added_edges": [],
         "added_marked_removed": [],
@@ -583,12 +567,18 @@
         },
         "baseline_marked_removed": [],
         "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,PROD)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "no counterpart"
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,PROD)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
+            ],
+            "differs_in": [
+              "case"
+            ]
+          }
         },
         "emitted": {
           "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,PROD)": "recipe only",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "recipe only"
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "also published by dag-tools"
         },
         "removed_datasets": [],
         "settings": {},
@@ -597,7 +587,13 @@
           "missing": [],
           "timed_out": false
         },
-        "shared_datasets": []
+        "shared_datasets": [
+          {
+            "described_after": true,
+            "described_before": false,
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+          }
+        ]
       },
       "env DEV": {
         "added_datasets": [
@@ -622,8 +618,23 @@
         },
         "baseline_marked_removed": [],
         "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,DEV)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,DEV)": "no counterpart"
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,DEV)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
+            ],
+            "differs_in": [
+              "case",
+              "env"
+            ]
+          },
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,DEV)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+            ],
+            "differs_in": [
+              "env"
+            ]
+          }
         },
         "emitted": {
           "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.GateLogs,DEV)": "recipe only",
@@ -663,8 +674,23 @@
         },
         "baseline_marked_removed": [],
         "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_inst.char_ms.yard.GateLogs,PROD)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_inst.char_ms.yard.cranes,PROD)": "no counterpart"
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_inst.char_ms.yard.GateLogs,PROD)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
+            ],
+            "differs_in": [
+              "case",
+              "instance"
+            ]
+          },
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_inst.char_ms.yard.cranes,PROD)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+            ],
+            "differs_in": [
+              "instance"
+            ]
+          }
         },
         "emitted": {
           "urn:li:dataset:(urn:li:dataPlatform:mssql,char_inst.char_ms.yard.GateLogs,PROD)": "recipe only",
@@ -682,18 +708,13 @@
         "shared_datasets": []
       },
       "urns lowercased": {
-        "added_datasets": [
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
-        ],
+        "added_datasets": [],
         "added_edges": [],
         "added_marked_removed": [],
         "after_rollback": {
           "added_datasets": [],
           "added_edges": [],
-          "added_marked_removed": [
-            "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
-          ],
+          "added_marked_removed": [],
           "baseline_marked_removed": [],
           "counterparts": {},
           "removed_datasets": [],
@@ -705,13 +726,10 @@
           "shared_datasets": []
         },
         "baseline_marked_removed": [],
-        "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)": "no counterpart"
-        },
+        "counterparts": {},
         "emitted": {
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "recipe only",
-          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)": "recipe only"
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)": "also published by dag-tools",
+          "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)": "also published by dag-tools"
         },
         "removed_datasets": [],
         "settings": {
@@ -722,7 +740,18 @@
           "missing": [],
           "timed_out": false
         },
-        "shared_datasets": []
+        "shared_datasets": [
+          {
+            "described_after": true,
+            "described_before": false,
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.cranes,PROD)"
+          },
+          {
+            "described_after": true,
+            "described_before": false,
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:mssql,char_ms.yard.gatelogs,PROD)"
+          }
+        ]
       }
     }
   },

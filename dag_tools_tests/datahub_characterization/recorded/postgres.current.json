@@ -37,16 +37,6 @@
         "urn": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)"
       },
       {
-        "described": false,
-        "removed": false,
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.DockShifts,PROD)"
-      },
-      {
-        "described": false,
-        "removed": false,
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)"
-      },
-      {
         "described": true,
         "removed": false,
         "urn": "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.berth_load,PROD)"
@@ -80,6 +70,16 @@
         "described": true,
         "removed": false,
         "urn": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___dock_shifts,PROD)"
+      },
+      {
+        "described": false,
+        "removed": false,
+        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+      },
+      {
+        "described": false,
+        "removed": false,
+        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
       }
     ],
     "dead_end_edges": [
@@ -94,24 +94,6 @@
         "group_urns": [],
         "stub": "upstream",
         "upstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_marts.berth_load,PROD)"
-      },
-      {
-        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)",
-        "group_urns": [],
-        "stub": "upstream",
-        "upstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.DockShifts,PROD)"
-      },
-      {
-        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)",
-        "group_urns": [],
-        "stub": "upstream",
-        "upstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)"
-      },
-      {
-        "downstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___crates,PROD)",
-        "group_urns": [],
-        "stub": "upstream",
-        "upstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)"
       },
       {
         "downstream": "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.crew_berths,PROD)",
@@ -130,14 +112,32 @@
         "group_urns": [],
         "stub": "downstream",
         "upstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___dock_shifts,PROD)"
+      },
+      {
+        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)",
+        "group_urns": [],
+        "stub": "upstream",
+        "upstream": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+      },
+      {
+        "downstream": "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___crates,PROD)",
+        "group_urns": [],
+        "stub": "upstream",
+        "upstream": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+      },
+      {
+        "downstream": "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)",
+        "group_urns": [],
+        "stub": "upstream",
+        "upstream": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
       }
     ],
     "declared_inputs": {
       "dlt/char_wh/landing___crates": {
-        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "not published"
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "published"
       },
       "dlt/char_wh/landing___dockshifts": {
-        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)": "not published"
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)": "published"
       }
     },
     "edges": [
@@ -152,18 +152,6 @@
       [
         "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.berth_load,PROD)"
-      ],
-      [
-        "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.DockShifts,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)"
-      ],
-      [
-        "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)"
-      ],
-      [
-        "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___crates,PROD)"
       ],
       [
         "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.berth_load,PROD)",
@@ -188,6 +176,18 @@
       [
         "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___dock_shifts,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:dbt,char_marts.crew_berths,PROD)"
+      ],
+      [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)"
+      ],
+      [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:dbt,char_wh.landing___crates,PROD)"
+      ],
+      [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)"
       ]
     ],
     "failed_steps": [],
@@ -196,11 +196,11 @@
     "sensor_emitted_datasets": [
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.DockShifts,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.berth_load,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.crew_berths,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.landing___dock_shifts,PROD)"
+      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.landing___dock_shifts,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
     ],
     "sensor_emitted_other_types": [
       "dataFlow",
@@ -210,10 +210,10 @@
     "sensor_job_inputs": [
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___dockshifts,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.DockShifts,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,char_src.harbor.crates,PROD)",
       "urn:li:dataset:(urn:li:dataPlatform:dagster,dbt.char_marts.berth_load,PROD)",
-      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.landing___dock_shifts,PROD)"
+      "urn:li:dataset:(urn:li:dataPlatform:dagster,dlt.char_wh.landing___dock_shifts,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)",
+      "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
     ],
     "sensor_job_outputs": [
       "urn:li:dataset:(urn:li:dataPlatform:clickhouse,char_wh.landing___crates,PROD)",
@@ -542,8 +542,7 @@
     "postgres": {
       "defaults": {
         "added_datasets": [
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,PROD)",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,PROD)"
         ],
         "added_edges": [],
         "added_marked_removed": [],
@@ -563,12 +562,18 @@
         },
         "baseline_marked_removed": [],
         "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,PROD)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "no counterpart"
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,PROD)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
+            ],
+            "differs_in": [
+              "case"
+            ]
+          }
         },
         "emitted": {
           "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,PROD)": "recipe only",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "recipe only"
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "also published by dag-tools"
         },
         "removed_datasets": [],
         "settings": {},
@@ -577,7 +582,13 @@
           "missing": [],
           "timed_out": false
         },
-        "shared_datasets": []
+        "shared_datasets": [
+          {
+            "described_after": true,
+            "described_before": false,
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+          }
+        ]
       },
       "env DEV": {
         "added_datasets": [
@@ -602,8 +613,23 @@
         },
         "baseline_marked_removed": [],
         "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,DEV)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,DEV)": "no counterpart"
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,DEV)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
+            ],
+            "differs_in": [
+              "case",
+              "env"
+            ]
+          },
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,DEV)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+            ],
+            "differs_in": [
+              "env"
+            ]
+          }
         },
         "emitted": {
           "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.DockShifts,DEV)": "recipe only",
@@ -643,8 +669,23 @@
         },
         "baseline_marked_removed": [],
         "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_inst.char_src.harbor.DockShifts,PROD)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_inst.char_src.harbor.crates,PROD)": "no counterpart"
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_inst.char_src.harbor.DockShifts,PROD)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
+            ],
+            "differs_in": [
+              "case",
+              "instance"
+            ]
+          },
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_inst.char_src.harbor.crates,PROD)": {
+            "baseline_urns": [
+              "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+            ],
+            "differs_in": [
+              "instance"
+            ]
+          }
         },
         "emitted": {
           "urn:li:dataset:(urn:li:dataPlatform:postgres,char_inst.char_src.harbor.DockShifts,PROD)": "recipe only",
@@ -662,10 +703,7 @@
         "shared_datasets": []
       },
       "urns lowercased": {
-        "added_datasets": [
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
-        ],
+        "added_datasets": [],
         "added_edges": [],
         "added_marked_removed": [],
         "after_rollback": {
@@ -683,13 +721,10 @@
           "shared_datasets": []
         },
         "baseline_marked_removed": [],
-        "counterparts": {
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "no counterpart",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)": "no counterpart"
-        },
+        "counterparts": {},
         "emitted": {
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "recipe only",
-          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)": "recipe only"
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)": "also published by dag-tools",
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)": "also published by dag-tools"
         },
         "removed_datasets": [],
         "settings": {
@@ -700,7 +735,18 @@
           "missing": [],
           "timed_out": false
         },
-        "shared_datasets": []
+        "shared_datasets": [
+          {
+            "described_after": true,
+            "described_before": false,
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.crates,PROD)"
+          },
+          {
+            "described_after": true,
+            "described_before": false,
+            "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,char_src.harbor.dockshifts,PROD)"
+          }
+        ]
       }
     }
   },
