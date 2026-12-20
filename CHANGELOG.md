@@ -12,6 +12,18 @@ it back are named.
 
 ## Unreleased
 
+### Added: a fixed environment for DataHub URNs (opt-in)
+
+- `DatahubLineageComponent` gains `env` (default unset). Set (for example `env: PROD`), every URN the lineage
+  sensor builds carries that environment: datasets named from asset keys, the plugin's dagster-platform datasets,
+  and jobs. The value is upper-cased and checked against DataHub's environment names when definitions load, so a
+  mistyped value fails then. URNs an asset declares in `datahub.inputs` are published as declared. Names are
+  built as before; only the environment changes.
+- **Signatures:** `asset_keys_to_dataset_urn_converter` gains an optional keyword `env` (default `None`, meaning
+  the environment comes from the key as before). **Exports:** none changed. **Defaults:** none changed; without
+  `env:` every URN is as before.
+- Tests: `dag_tools_tests/test_datahub_fixed_env.py`.
+
 ### Summary
 
 - **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
