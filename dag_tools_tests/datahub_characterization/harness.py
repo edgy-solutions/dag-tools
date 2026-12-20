@@ -210,6 +210,19 @@ def emitted_dataset_urns(path: Path) -> List[str]:
     return sorted(found)
 
 
+def urn_list(value: Any) -> List[str]:
+    """The URN strings in a `datahub.inputs` metadata value, whatever wrapper holds them."""
+    for attr in ("value", "text", "data"):
+        if hasattr(value, attr):
+            value = getattr(value, attr)
+            break
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set)):
+        return sorted(u for u in value if isinstance(u, str))
+    return []
+
+
 REFERENCED = ("urn:li:dataset:", "urn:li:chart:", "urn:li:dashboard:")
 
 

@@ -366,3 +366,14 @@ def test_spy_passes_keyword_and_positional_calls_through(monkeypatch):
     assert sent["urns"] == {ds_a, job}
     assert sent["inputs"] == {(job, ds_a)}
     assert sent["outputs"] == {(job, ds_b)}
+
+
+def test_urn_list_reads_datahub_inputs_in_any_wrapper():
+    import dagster as dg
+    a = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.sand,PROD)"
+    b = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.gravel,PROD)"
+    assert h.urn_list([a, b]) == [b, a]
+    assert h.urn_list(dg.MetadataValue.json([a])) == [a]
+    assert h.urn_list(dg.MetadataValue.text(a)) == [a]
+    assert h.urn_list(None) == []
+    assert h.urn_list({"x": a}) == []

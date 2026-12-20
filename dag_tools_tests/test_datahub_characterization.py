@@ -232,7 +232,12 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
     second = dg.build_sensor_context(instance=instance, cursor=first.cursor, definitions=defs)
     sensor(second)
 
-    keys = sorted("/".join(k.path) for k in defs.resolve_asset_graph().get_all_asset_keys())
+    graph = defs.resolve_asset_graph()
+    keys = sorted("/".join(k.path) for k in graph.get_all_asset_keys())
+    # Upstream URNs each asset declares on its definition (`datahub.inputs`), so the record
+    # shows which of them the sensor published.
+    declared = {"/".join(k.path): harness.urn_list((graph.get(k).metadata or {}).get("datahub.inputs"))
+                for k in graph.get_all_asset_keys()}
     failures = [e for e in result.all_events if e.event_type_value == "STEP_FAILURE"]
     if not result.success:
         # Not a characterization: the chain did not run, so there is nothing to record.
@@ -240,6 +245,7 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
         pytest.fail("dag-tools' run failed before anything could be recorded:\n" + "\n".join(lines),
                     pytrace=False)
     failed = sorted(e.step_key or "" for e in failures)
+    published = sent["urns"] | {d for _, d in sent["inputs"]} | {d for _, d in sent["outputs"]}
     datasets = sorted(u for u in sent["urns"] if u.startswith("urn:li:dataset:"))
     # Other entities by type only: run-instance URNs carry a run id and differ every run.
     others = sorted({u.split(":")[2] for u in sent["urns"] if not u.startswith("urn:li:dataset:")})
@@ -247,7 +253,9 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
             "sensor_emitted_datasets": datasets, "sensor_emitted_other_types": others,
             # Datasets named in the jobs' input and output lineage.
             "sensor_job_inputs": sorted({d for _, d in sent["inputs"]}),
-            "sensor_job_outputs": sorted({d for _, d in sent["outputs"]})}
+            "sensor_job_outputs": sorted({d for _, d in sent["outputs"]}),
+            "declared_inputs": {k: {u: ("published" if u in published else "not published") for u in urns}
+                                for k, urns in sorted(declared.items()) if urns}}
 
 
 def _spy_on_the_emitter(monkeypatch: pytest.MonkeyPatch) -> Dict[str, set]:
