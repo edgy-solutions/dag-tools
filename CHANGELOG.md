@@ -15,7 +15,8 @@ it back are named.
 ### Summary
 
 - **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
-- **Exports:** none added or removed.
+- **Exports:** none removed. Added: the package `dag_tools.datahub_audit` and the command group `dagtools datahub`
+  (`audit-urns`, `compare-urns`); nothing existing changed.
 - **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried.
 - **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
   (both default false), and `table_config.<table>.heal` (`TableSpec.heal`, default `None`, follows the pipeline).
@@ -51,6 +52,8 @@ it back are named.
     The Restate handlers build no dlt pipeline.
   - Not checked locally on the Dagster floor (1.10.19); the materialization metadata uses `MaterializeResult._replace`,
     present in 1.6.6, 1.11.3 and 1.12.18. CI's floor job settles it.
+- New command `dagtools datahub audit-urns` (read-only: GraphQL queries only) and new package `dag_tools.datahub_audit`. It reports datasets one platform names several ways and lineage edges that end at stubs. No signature, export or default of existing code changed; one new CLI command group and one new package.
+- `dagtools datahub compare-urns LEFT.json RIGHT.json --out FILE` compares two saved reports by logical table and by lineage edge; it connects to nothing. `audit-urns` is built for production use: output only to a new file (`--out`, required; `0o600` on POSIX), token only from `--token-env`, `--max-rps`, `--page-size` 1-500, a hard `--max-pages` limit (default 10000; reaching it is exit 2), server-side `--platform`/`--domain` scope, no telemetry, redirects refused, `http(s)://` addresses only. Lineage cut short at `--edge-count` (default 1000) exits 1, and the report lists what was skipped (`truncated_lineage`; counts `lineage_cut_short`, `upstream_edges_skipped`). Only dataset upstreams are lineage edges: a job a dataset's lineage lists as upstream is counted (`non_dataset_upstreams`), not read as a dataset. New workflow `datahub-servers.yml` (read-only permissions; nightly, and on changes to this package) runs the audit against the oldest and current DataHub server (`.github/datahub-servers.json`); supported from 1.1. No signature, export or default of existing code changed.
 
 
 ## 0.25.3 — 2026-12-17
