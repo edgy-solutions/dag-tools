@@ -252,6 +252,8 @@ def test_emitted_references_names_what_charts_and_dashboards_point_at(tmp_path):
         {"entityType": "dataset", "entityUrn": ds, "aspectName": "upstreamLineage",
          "aspect": {"json": {"upstreams": [{"dataset": up, "type": "VIEW"}]}}},
         {"entityType": "container", "entityUrn": "urn:li:container:abc", "aspect": {"json": {"x": ds}}},
+        # An aspect that names its own entity: not a reference.
+        {"entityType": "chart", "entityUrn": chart, "aspectName": "chartKey", "aspect": {"json": {"urn": chart}}},
     ]
     path = tmp_path / "sink.json"
     path.write_text(json.dumps(events))
@@ -301,6 +303,31 @@ def test_settle_on_records_a_gone_urn_that_stays_listed_removed_after_the_hold()
     assert obs == _obs("a", "b", removed=("b",))
     assert info == {"timed_out": False, "missing": [], "lingering": []}
     assert len(calls) == 13  # equal reads from t=0 to t=60
+
+
+def test_settle_on_waits_out_an_absent_urn_still_live_through_equal_reads():
+    """Search lags a rollback: the recipe-only URN stays live, not marked removed, and the
+    reads agree for longer than the hold. That is the old state, not a settled one."""
+    clock = Clock()
+    seq = iter([_obs("a", "b")] * 8 + [_obs("a")] * 3)
+    obs, info = h.settle_on(lambda: next(seq), absent=["b"], interval=5.0, hold_removed=20.0,
+                            sleep=clock.sleep, clock=clock)
+    assert obs == _obs("a")
+    assert "b" not in h.live_urns(obs) and info == {"timed_out": False, "missing": [], "lingering": []}
+
+
+def test_settle_on_counts_the_hold_from_when_the_urn_is_listed_removed():
+    """Live past the hold, then marked removed, then deleted: the hold starts at the removal,
+    so the removed listing is followed out instead of being returned."""
+    clock = Clock()
+    reads = ([_obs("a", "b")] * 7                    # t=0..30, live
+             + [_obs("a", "b", removed=("b",))] * 4  # t=35..50, marked removed
+             + [_obs("a")] * 3)                      # t=55..65, gone
+    seq = iter(reads)
+    obs, info = h.settle_on(lambda: next(seq), absent=["b"], interval=5.0, hold_removed=20.0,
+                            sleep=clock.sleep, clock=clock)
+    assert obs == _obs("a") and not info["timed_out"]
+    assert clock() == 65.0
 
 
 def test_settle_on_needs_stable_equal_reads():
