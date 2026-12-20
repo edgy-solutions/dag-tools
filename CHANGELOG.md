@@ -27,7 +27,8 @@ it back are named.
 ### Summary
 
 - **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
-- **Exports:** none added or removed.
+- **Exports:** none removed. Added: the package `dag_tools.datahub_audit` and the command group `dagtools datahub`
+  (`audit-urns`, `compare-urns`); nothing existing changed.
 - **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried.
 - **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
   (both default false), and `table_config.<table>.heal` (`TableSpec.heal`, default `None`, follows the pipeline).
@@ -35,6 +36,19 @@ it back are named.
   cannot be made (state restore, existence check or emptiness probe fails, or the destination has no SQL client).
   The error names the pipeline, the resources and the check, and says how to turn healing off. Pipelines without a
   `heal:` block are unchanged and nothing is queried.
+
+### Fixed
+
+- **DataHub lineage: upstreams declared on an asset's definition are now published.** The lineage sensor read
+  `datahub.inputs` only from a materialization's metadata, but the dlt translator declares each source there on the
+  asset's definition (with the source's real platform, through `get_datahub_metadata`). So a dlt table's source was
+  published only as a `dagster`-platform dataset and never met the source recipe's dataset. The sensor now also reads
+  the definition's `datahub.inputs`, and a parent whose physical URN is declared (on the definition or the
+  materialization) gets no `dagster`-platform URN beside it. A parent with no declared URN keeps the `dagster`
+  fallback, as before. Nothing else in publication changed: URN names, env and platforms are as before.
+  **Signatures, exports, defaults:** none changed. **Who is affected:** dlt pipelines with a source platform now
+  publish `<platform>,<db>.<schema>.<table>` as the table's upstream in place of `dagster,<key>`; the `dagster`
+  entities already in a catalog stay there until removed. Regression: `test_datahub_declared_inputs.py`.
 
 ### Added
 
@@ -63,6 +77,8 @@ it back are named.
     The Restate handlers build no dlt pipeline.
   - Not checked locally on the Dagster floor (1.10.19); the materialization metadata uses `MaterializeResult._replace`,
     present in 1.6.6, 1.11.3 and 1.12.18. CI's floor job settles it.
+- New command `dagtools datahub audit-urns` (read-only: GraphQL queries only) and new package `dag_tools.datahub_audit`. It reports datasets one platform names several ways and lineage edges that end at stubs. No signature, export or default of existing code changed; one new CLI command group and one new package.
+- `dagtools datahub compare-urns LEFT.json RIGHT.json --out FILE` compares two saved reports by logical table and by lineage edge; it connects to nothing. `audit-urns` is built for production use: output only to a new file (`--out`, required; `0o600` on POSIX), token only from `--token-env`, `--max-rps`, `--page-size` 1-500, a hard `--max-pages` limit (default 10000; reaching it is exit 2), server-side `--platform`/`--domain` scope, no telemetry, redirects refused, `http(s)://` addresses only. Lineage cut short at `--edge-count` (default 1000) exits 1, and the report lists what was skipped (`truncated_lineage`; counts `lineage_cut_short`, `upstream_edges_skipped`). Only dataset upstreams are lineage edges: a job a dataset's lineage lists as upstream is counted (`non_dataset_upstreams`), not read as a dataset. New workflow `datahub-servers.yml` (read-only permissions; nightly, and on changes to this package) runs the audit against the oldest and current DataHub server (`.github/datahub-servers.json`); supported from 1.1. No signature, export or default of existing code changed.
 
 
 ## 0.25.3 — 2026-12-17
