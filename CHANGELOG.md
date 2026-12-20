@@ -10,7 +10,30 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.26.0 — 2026-12-20
+
+Cut at `1e61ab5`, the merge of #246. It carries everything merged since `v0.25.3`: #229, #243 and #246.
+
+**Who is affected:**
+
+- **dlt pipelines whose sources declare a platform, with `DatahubLineageComponent`** (#246). The lineage sensor now
+  publishes each dlt table's source as `<platform>,<db>.<schema>.<table>`, where it used to publish `dagster,<key>`, so
+  the source joins the dataset DataHub's own source recipe ingests. **What to do:** nothing to turn on. The `dagster`
+  entities already in a catalog stay there until removed. A mixed-case source table
+  (`DockShifts`) is published lower-cased, so it joins the recipe's dataset only with `convert_urns_to_lowercase: true`
+  in that recipe. URN names, env and platforms are otherwise unchanged.
+- **Pipelines that add a `heal:` block** (#229, opt-in). They repair a destination table dropped or emptied outside
+  dlt, and fail the run before loading when the check cannot be made. Pipelines without a `heal:` block are unchanged
+  and nothing is queried.
+- **Anyone auditing a DataHub catalog** (#243): new read-only commands `dagtools datahub audit-urns` and
+  `compare-urns`. Supported from DataHub 1.1.
+
+**Not verified by anyone:**
+
+- `heal:` against a real ClickHouse server: the existence check, the emptiness probe and the drop ran on DuckDB only.
+- The declared-upstreams fix against a production catalog. It was verified in CI only: the characterization jobs
+  (#244, not in this release) published the declared Postgres and SQL Server source URNs on the oldest and current
+  DataHub server, and those URNs joined the recipes' datasets.
 
 ### Summary
 
