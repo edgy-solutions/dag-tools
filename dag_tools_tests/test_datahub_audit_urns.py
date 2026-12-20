@@ -615,3 +615,156 @@ def test_cli_line_counts_job_upstreams(monkeypatch, tmp_path):
     assert res.exit_code == 0, res.output
     assert "non_dataset_upstreams=1" in res.output
     assert json.loads(out.read_text())["counts"]["non_dataset_upstreams"] == 1
+
+
+# ---- gov review asks: absent endpoints, stubs, removed, scope backstop, normalize, exits ----
+
+
+def _with_absent(ghost_urn: str, nodes: List[Dict[str, Any]]) -> Fake:
+    """A server that answers `dataset(urn:)` with null for the ghost."""
+    return Fake([page(nodes)], {ghost_urn: None})
+
+
+def test_an_absent_endpoint_is_not_a_dataset_a_split_member_or_a_live_edge():
+    ghost = urn("postgres", "shop.public.orders")
+    twin = node("postgres", "public.orders")
+    down = node("postgres", "shop.public.report", upstream=[ghost])
+    fake = _with_absent(ghost, [twin, down])
+    res = read_catalog(GraphQLReader(SERVER, None, transport=fake))
+    assert [c["req"]["variables"]["urn"] for c in fake.calls
+            if c["req"]["query"] == queries.GET_DATASET] == [ghost]
+    r = audit(res.records, res.edges, res.extra_records, res.warnings)
+    assert ghost not in [d["urn"] for d in r.datasets]
+    assert sorted(d["urn"] for d in r.datasets) == sorted([twin["urn"], down["urn"]])
+    assert r.split_groups == []
+    (d,) = r.dead_end_edges
+    assert d["upstream"] == ghost and d["stub"] == "upstream" and d["group_urns"] == [twin["urn"]]
+
+
+def test_a_described_upstream_with_an_undescribed_downstream_is_a_downstream_stub():
+    up = node("postgres", "shop.public.orders")
+    down = node("postgres", "shop.public.report", described=False, upstream=[up["urn"]])
+    (d,) = run([up, down]).dead_end_edges
+    assert d["stub"] == "downstream" and d["downstream"] == down["urn"]
+
+
+def test_a_downstream_that_is_absent_is_a_downstream_stub():
+    ghost = urn("postgres", "shop.public.report")
+    from dag_tools.datahub_audit.audit import DatasetRecord
+    up = node("postgres", "shop.public.orders")
+    absent = DatasetRecord(ghost, "postgres", "shop.public.report", "PROD", None, present=False)
+    present_up = DatasetRecord(up["urn"], "postgres", "shop.public.orders", "PROD", None, described=True)
+    r = audit([present_up], [(up["urn"], ghost)], [absent])
+    (d,) = r.dead_end_edges
+    assert d["stub"] == "downstream"
+    assert ghost not in [x["urn"] for x in r.datasets]
+
+
+def test_schema_metadata_without_properties_counts_as_described():
+    a = node("postgres", "shop.public.orders", described=False)
+    a["schemaMetadata"] = {"name": "orders"}
+    b = node("postgres", "shop.public.report", upstream=[a["urn"]])
+    r = run([a, b])
+    assert r.dead_end_edges == []
+    assert {d["urn"]: d["described"] for d in r.datasets}[a["urn"]] is True
+
+
+def test_a_removed_dataset_is_reported_removed():
+    gone = node("postgres", "shop.public.orders")
+    gone["status"] = {"removed": True}
+    live = node("postgres", "shop.public.customers")
+    r = run([gone, live])
+    assert {d["urn"]: d["removed"] for d in r.datasets} == {gone["urn"]: True, live["urn"]: False}
+
+
+def test_a_hit_from_another_platform_is_counted_out_of_scope_and_its_lineage_not_read():
+    stray_up = urn("clickhouse", "shop.crates")
+    stray = node("clickhouse", "shop.berths", upstream=[stray_up])
+    mine = node("postgres", "shop.public.harbor")
+    fake = Fake([page([mine, stray])], {})
+    res = read_catalog(GraphQLReader(SERVER, None, transport=fake), platforms={"postgres"})
+    assert [r.urn for r in res.records] == [mine["urn"]]
+    assert res.edges == []
+    assert not [c for c in fake.calls if c["req"]["query"] == queries.GET_DATASET]
+    r = audit(res.records, res.edges, res.extra_records, res.warnings)
+    assert r.out_of_scope_endpoints == 1 and r.datasets_read == 1 and r.dead_end_edges == []
+
+
+def test_cli_platform_flag_backstop_drops_a_stray_hit(monkeypatch, tmp_path):
+    stray = node("clickhouse", "shop.berths", upstream=[urn("clickhouse", "shop.crates")])
+    mine = node("postgres", "shop.public.harbor")
+    fake = Fake([page([mine, stray])], {})
+    _patch(monkeypatch, fake)
+    res, out = _audit(tmp_path, "--platform", "postgres")
+    assert res.exit_code == 0, res.output
+    assert json.loads(out.read_text())["counts"]["out_of_scope_endpoints"] == 1
+    assert not [c for c in fake.calls if c["req"]["query"] == queries.GET_DATASET]
+
+
+def test_a_slash_instance_prefix_is_stripped_so_a_path_name_groups_with_its_twin():
+    r = run([node("s3", "inst1/sales/orders", instance="inst1"), node("s3", "sales/orders")])
+    (g,) = group(r, "s3")
+    assert g["differs_in"] == ["instance"] and len(g["urns"]) == 2
+
+
+def test_dbt_drops_its_database_like_the_other_three_part_platforms():
+    r = run([node("dbt", "shop.public.orders"), node("dbt", "crm.public.orders")])
+    (g,) = group(r, "dbt")
+    assert g["differs_in"] == ["database"] and len(g["urns"]) == 2
+
+
+def test_names_that_differ_beyond_the_database_are_other_not_database():
+    from dag_tools.datahub_audit.audit import DatasetRecord
+    from dag_tools.datahub_audit.normalize import differences
+    a = DatasetRecord(urn("postgres", "shop.public.orders"), "postgres", "shop.public.orders", "PROD", None)
+    b = DatasetRecord(urn("postgres", "crm.public.orders_v2"), "postgres", "crm.public.orders_v2", "PROD", None)
+    assert differences([a, b]) == ["other"]
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_compare_reports_that_differ_only_in_edges_exit_1(tmp_path, side):
+    a, b = _ds("postgres", "shop.public.orders"), _ds("clickhouse", "shop.orders")
+    with_edge = _rep("a", [a, b], [[a["urn"], b["urn"]]])
+    without = _rep("b", [a, b], [])
+    left, right = (with_edge, without) if side == "left" else (without, with_edge)
+    res, out = _cmp(tmp_path, left, right)
+    assert res.exit_code == 1, res.output
+    assert {t["status"] for t in out["tables"]} == {"same_urns"}
+    assert len(out[f"edges_only_{side}"]) == 1
+
+
+def test_cli_a_server_address_that_is_not_http_exits_2_with_no_file(tmp_path):
+    out = tmp_path / "r.json"
+    res = CliRunner().invoke(app, ["datahub", "audit-urns", "--server", "ftp://gms.invalid", "--out", str(out)])
+    assert res.exit_code == 2 and not out.exists()
+    assert not isinstance(res.exception, ValueError)
+
+
+def test_compare_a_report_with_the_right_version_and_a_missing_key_exits_2(tmp_path):
+    good = _rep("a", [], [])
+    broken = _rep("b", [{"urn": urn("postgres", "shop.public.orders")}], [])
+    res, out = _cmp(tmp_path, good, broken)
+    assert res.exit_code == 2 and out is None
+    assert not isinstance(res.exception, KeyError)
+
+
+def test_a_response_with_null_data_and_no_errors_is_a_read_error():
+    reader = GraphQLReader(SERVER, None, transport=lambda *a: {"data": None})
+    with pytest.raises(ReadError):
+        reader.read(queries.SCROLL_DATASETS, {})
+
+
+def test_cli_a_null_data_response_exits_2_and_writes_nothing(monkeypatch, tmp_path):
+    _patch(monkeypatch, lambda url, body, headers: {"data": None})
+    res, out = _audit(tmp_path)
+    assert res.exit_code == 2 and not out.exists()
+    assert not isinstance(res.exception, (AttributeError, TypeError))
+
+
+def test_cli_an_existing_out_file_is_refused_before_the_catalog_is_read(monkeypatch, tmp_path):
+    fake = Fake([page([node("postgres", "shop.public.orders")])])
+    _patch(monkeypatch, fake)
+    out = tmp_path / "r.json"
+    out.write_text("keep")
+    res, _ = _audit(tmp_path)
+    assert res.exit_code == 2 and fake.calls == [] and out.read_text() == "keep"
