@@ -1,0 +1,23 @@
+# Applied on top of DataHub's older quickstart compose file
+# (docker/quickstart/docker-compose-without-neo4j.quickstart.yml at the server's
+# tag), used when the tag has no docker-compose.quickstart-profile.yml. Fetched
+# and started by .github/workflows/datahub-servers.yml, naming only
+# `datahub-gms`: its dependencies bring up the storage, Kafka and the setup and
+# upgrade jobs; no frontend, no actions.
+#
+# Publishes GMS on loopback only and nothing else on the host. Needs Docker
+# Compose 2.24 or later for !override and !reset.
+services:
+  datahub-gms:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+  broker:
+    ports: !reset []
+  schema-registry:
+    ports: !reset []
+  zookeeper:
+    ports: !reset []
+  mysql:
+    ports: !reset []
+  elasticsearch:
+    ports: !reset []
