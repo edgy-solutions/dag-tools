@@ -20,7 +20,7 @@ import pytest
 # dlt version; ``date_type`` is passed only where it exists.
 from dlt.extract.incremental.lag import _apply_lag_to_value
 
-from dag_tools.asset_wrappers.incremental_plan import lag_for, plan_window
+from dag_tools.asset_wrappers.incremental_plan import plan_window
 
 NY = "America/New_York"
 _TAKES_DATE_TYPE = "date_type" in inspect.signature(_apply_lag_to_value).parameters
@@ -35,7 +35,8 @@ def _instant(value):
 
 
 def _dlt_start(stored, lookback):
-    lag = lag_for(stored, lookback)
+    # dlt's lag: seconds for a datetime cursor, days for a date.
+    lag = lookback * 86400 if isinstance(stored, dt.datetime) else lookback
     if _TAKES_DATE_TYPE:
         date_type = dt.datetime if isinstance(stored, dt.datetime) else dt.date
         return _apply_lag_to_value(lag, stored, max, date_type)

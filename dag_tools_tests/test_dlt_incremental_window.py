@@ -40,6 +40,25 @@ UTC = dt.timezone.utc
 # ---------------------------------------------------------------- the plan
 
 
+def test_a_naive_now_is_read_as_utc_whatever_the_local_zone(monkeypatch):
+    import time
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset does not exist on this platform")
+    monkeypatch.setenv("TZ", "Asia/Kolkata")  # +05:30, no daylight saving
+    time.tzset()
+    try:
+        assert dt.datetime(2024, 6, 1, 12).astimezone().utcoffset() == dt.timedelta(hours=5, minutes=30)
+        naive_now = dt.datetime(2024, 6, 1, 12, 0)
+        plan = plan_window(dt.datetime(2099, 1, 1), naive_now, cap_now=True)
+        assert plan.clamped == dt.datetime(2024, 6, 1, 12, 0)
+        aware = plan_window(dt.datetime(2099, 1, 1, tzinfo=UTC), naive_now, cap_now=True)
+        assert aware.clamped == dt.datetime(2024, 6, 1, 12, 0, tzinfo=UTC)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def test_plan_caps_a_future_date_to_today():
     plan = plan_window(dt.date(2099, 1, 1), NOW, cap_now=True)
     assert plan.clamped == dt.date(2024, 6, 1) and plan.was_clamped
@@ -351,6 +370,21 @@ def test_the_clamped_value_is_what_the_query_used_and_what_is_persisted(tmp_path
     fresh = h.new_pipeline("pd_fresh")
     fresh.sync_destination()
     assert h.stored(fresh)["last_value"] == dt.datetime(2024, 5, 10, 8)
+
+
+def test_a_fresh_worker_restores_the_stored_cursor_without_a_hand_made_sync(tmp_path):
+    """The run restores state itself (restore on, not dev mode); nothing here calls sync_destination."""
+    spec = TableSpec(primary_key="id", cursor="ts", load="window", lookback_days=1)
+    h = Harness(tmp_path, {"ev": spec}, _rows()[:3])
+    h.run()
+    stored = h.stored()["last_value"]
+    fresh = h.new_pipeline("pd_fresh")
+    assert fresh.config.restore_from_destination and not fresh.dev_mode
+    assert "sources" not in fresh.state  # a new working dir holds no state
+    with window_run(fresh, h.source(), h.settings, now=NOW) as targets:
+        pass
+    assert [t.table for t in targets] == ["ev"]
+    assert targets[0].window_start == stored - dt.timedelta(days=1)
 
 
 def test_the_boundary_hashes_are_cleared_when_clamped(tmp_path):

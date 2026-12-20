@@ -46,15 +46,6 @@ def require_whole_days(lookback_days: float, where: str = "a date cursor") -> No
         )
 
 
-def lag_for(value: Any, lookback_days: float) -> float:
-    """dlt's ``lag`` for a look-back: seconds for a datetime cursor, days for a date."""
-    if isinstance(value, datetime):
-        return lookback_days * SECONDS_PER_DAY
-    if isinstance(value, date):
-        return lookback_days
-    raise TypeError(f"a look-back needs a date or datetime cursor, got {type(value).__name__}")
-
-
 def _limit_like(stored: Any, now: datetime) -> Any:
     """``now`` as a plain value comparable with ``stored`` (naive values are read as UTC)."""
     if now.tzinfo is None:
