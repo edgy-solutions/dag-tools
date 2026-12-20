@@ -31,6 +31,8 @@ Cut at `1e61ab5`, the merge of #246. It carries everything merged since `v0.25.3
 **Not verified by anyone:**
 
 - `heal:` against a real ClickHouse server: the existence check, the emptiness probe and the drop ran on DuckDB only.
+- `heal:` through `RestateDltSyncComponent`: #229 passes the pipeline's heal exclusions (`heal_excluded`) into the
+  Restate dlt sync's `DltAssetGroupConfig`. That path was not run against a live Restate.
 - The declared-upstreams fix against a production catalog. It was verified in CI only: the characterization jobs
   (#244, not in this release) published the declared Postgres and SQL Server source URNs on the oldest and current
   DataHub server, and those URNs joined the recipes' datasets.
