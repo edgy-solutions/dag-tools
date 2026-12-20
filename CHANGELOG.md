@@ -25,6 +25,19 @@ it back are named.
   The error names the pipeline, the resources and the check, and says how to turn healing off. Pipelines without a
   `heal:` block are unchanged and nothing is queried.
 
+### Fixed
+
+- **DataHub lineage: upstreams declared on an asset's definition are now published.** The lineage sensor read
+  `datahub.inputs` only from a materialization's metadata, but the dlt translator declares each source there on the
+  asset's definition (with the source's real platform, through `get_datahub_metadata`). So a dlt table's source was
+  published only as a `dagster`-platform dataset and never met the source recipe's dataset. The sensor now also reads
+  the definition's `datahub.inputs`, and a parent whose physical URN is declared (on the definition or the
+  materialization) gets no `dagster`-platform URN beside it. A parent with no declared URN keeps the `dagster`
+  fallback, as before. Nothing else in publication changed: URN names, env and platforms are as before.
+  **Signatures, exports, defaults:** none changed. **Who is affected:** dlt pipelines with a source platform now
+  publish `<platform>,<db>.<schema>.<table>` as the table's upstream in place of `dagster,<key>`; the `dagster`
+  entities already in a catalog stay there until removed. Regression: `test_datahub_declared_inputs.py`.
+
 ### Added
 
 - A pipeline's `heal:` block repairs a destination table dropped or emptied outside dlt. dlt skips its table checks
