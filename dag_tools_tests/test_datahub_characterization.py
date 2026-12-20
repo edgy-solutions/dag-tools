@@ -214,6 +214,8 @@ def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> 
     import dagster as dg
     from dagster.components import build_component_defs
 
+    from dag_tools_tests.datahub_characterization import harness
+
     monkeypatch.syspath_prepend(str(defs_dir.parent.parent))
     defs = build_component_defs(defs_dir)
     sensors = list(defs.sensors or [])
