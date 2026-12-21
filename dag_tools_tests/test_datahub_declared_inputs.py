@@ -89,7 +89,8 @@ def _extractor(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> Any:
 
 def _run(monkeypatch: pytest.MonkeyPatch, definition_metadata: Dict[str, Any],
          materialization_metadata: Dict[str, Any], *, source_key: List[str] = SOURCE_KEY,
-         fields: Optional[Dict[str, Any]] = None, graph_cannot_read: bool = False) -> Dict[str, Any]:
+         fields: Optional[Dict[str, Any]] = None, graph_cannot_read: bool = False,
+         table_urn: str = TABLE) -> Dict[str, Any]:
     source = dg.AssetSpec(key=source_key)
 
     @dg.asset(key=TABLE_KEY, deps=[source], metadata=definition_metadata)
@@ -113,7 +114,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, definition_metadata: Dict[str, Any],
     graph = _Graph()
     lineage = _extractor(monkeypatch, **(fields or {}))(Ctx(), _Generator(), graph)
     upstream_aspects = [m.aspect for m in graph.mcps
-                        if m.entityUrn == TABLE and type(m.aspect).__name__ == "UpstreamLineageClass"]
+                        if m.entityUrn == table_urn and type(m.aspect).__name__ == "UpstreamLineageClass"]
     return {
         "inputs": sorted(u.urn() for v in lineage.values() for u in v.inputs),
         "outputs": sorted(u.urn() for v in lineage.values() for u in v.outputs),
@@ -209,3 +210,14 @@ def test_a_declared_urn_only_the_bound_converter_makes_suppresses_the_twin(monke
                 fields={"platforms": ["clickhouse", "snowflake", "postgres", "oracle"]})
     assert seen["inputs"] == [declared]
     assert seen["upstream_lineage"] == [declared]
+
+
+def test_a_fixed_env_leaves_a_declared_upstream_as_declared(monkeypatch):
+    """Recorded, not a target. The dlt translator declares its sources when definitions are
+    built, with the default converter, so they keep PROD; the component's env reaches the
+    URNs the sensor builds. The declared URN still stands in for the parent: no dagster twin."""
+    table_dev = TABLE.replace(",PROD)", ",DEV)")
+    seen = _run(monkeypatch, {"datahub.inputs": [POSTGRES]}, {}, fields={"env": "DEV"}, table_urn=table_dev)
+    assert seen["outputs"] == [table_dev]
+    assert seen["inputs"] == [POSTGRES]
+    assert seen["upstream_lineage"] == [POSTGRES]
