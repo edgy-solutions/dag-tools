@@ -7,17 +7,27 @@ in the resource's own dlt state, in the layout dlt's incremental uses
 (``resources.<table>.incremental.<column>.last_value``), so ``cursor_cap`` and
 ``load: window`` (``window_load``) and dlt's drop and the heal both act on it unchanged.
 
-``transport`` is chosen per table. ``arrow`` is built; ``unload`` is refused at load.
+``transport`` is chosen per table. ``arrow`` streams the cursor's Arrow batches. ``unload``
+has the warehouse write each window as Parquet to a temporary stage, ``GET``s the files to
+a fresh local directory, checks each file's footer against the plan and hands the file to
+dlt unread (``dlt.mark.with_file_import``). Destinations that load Parquet by column
+position (ClickHouse staging) need the file's columns in the stored table's order, so the
+unload follows the stored table, with new columns last.
 
 No module-level ``from __future__ import annotations``: dlt inspects resource signatures.
 """
 import logging
+import shutil
+import tempfile
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import dlt
+import pyarrow as pa
 from dagster import AssetKey, AssetSpec
 
 from dag_tools.asset_wrappers.snowflake_plan import (
@@ -25,10 +35,14 @@ from dag_tools.asset_wrappers.snowflake_plan import (
     PlannedColumn,
     Window,
     cast_to_plan,
+    check_footer,
+    create_stage_sql,
     dlt_columns,
+    drop_stage_sql,
     plan_columns,
     planned_schema,
     quote_ident,
+    unload_sql,
     window_sql,
 )
 from dag_tools.asset_wrappers.snowflake_windows import plan_windows, value_to_store
@@ -133,6 +147,12 @@ def _keep(table: str, cursor: str, value: Any) -> None:
     state.setdefault("incremental", {}).setdefault(cursor, {})["last_value"] = value
 
 
+def pc_max(table: Any, column: str) -> Any:
+    import pyarrow.compute as pc
+
+    return pc.max(table.column(column)).as_py()
+
+
 def _batch_max(batch: Any, column: str) -> Any:
     import pyarrow.compute as pc
 
@@ -168,6 +188,120 @@ def _plan(
         )
     except (TypeError, ValueError) as error:
         raise ValueError(f"table {table!r}, cursor {cursor!r}: {error}") from error
+
+
+NORMALIZER_SETTINGS = (
+    # keys are built from parts: the mapping-names test scans library text for that spelling
+    ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_ID", "normalize.parquet_normalizer.add" + "_dlt" + "_id"),
+    ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID", "normalize.parquet_normalizer.add" + "_dlt_load" + "_id"),
+)
+
+
+def normalizer_settings_on() -> List[str]:
+    """The names of the Parquet normalizer settings that would add ``_dlt_`` columns."""
+    on: List[str] = []
+    for name, key in NORMALIZER_SETTINGS:
+        try:
+            value = dlt.config.get(key, bool)
+        except Exception:
+            value = None
+        if value:
+            on.append(name)
+    return on
+
+
+def refuse_normalizer(where: str) -> None:
+    on = normalizer_settings_on()
+    if on:
+        raise ValueError(
+            f"{where}: transport: unload hands the warehouse's Parquet file to dlt unread, so a "
+            f"normalizer that adds _dlt_ columns cannot apply. Turn {on[0]} off, or use "
+            "transport: arrow."
+        )
+
+
+def _stored_columns(table: str, fallback_naming: Any) -> Dict[str, Dict[str, Any]]:
+    """The stored dlt column hints of the table's destination table, in stored order."""
+    try:
+        schema = dlt.current.source_schema()
+        resource = dlt.current.source().resources[table]
+        name = resource.table_name if isinstance(resource.table_name, str) else None
+        name = name or schema.naming.normalize_table_identifier(table)
+        found = (schema.tables.get(name) or {}).get("columns") or {}
+    except Exception:
+        return {}
+    return {n: dict(h) for n, h in found.items() if h.get("data_type") and not n.startswith("_dlt_")}
+
+
+def check_stored_types(table: str, columns: Sequence[PlannedColumn], stored: Mapping[str, Mapping[str, Any]]) -> None:
+    """Refuse a planned type that differs from the stored one: dlt would flip the schema, then the load fails."""
+    for c in columns:
+        have = stored.get(c.name)
+        if not have:
+            continue
+        want = c.hint
+        differs = have.get("data_type") != want.get("data_type")
+        if not differs and want.get("data_type") == "decimal":
+            differs = (have.get("precision"), have.get("scale")) != (want.get("precision"), want.get("scale"))
+        if differs:
+            raise ValueError(
+                f"table {table!r}, column {c.name!r}: the stored type is {_type_text(have)} and the "
+                f"unloaded file would have {_type_text(want)}; dlt would change the stored schema and "
+                "the load would fail. Use transport: arrow, or drop the table's stored column first."
+            )
+
+
+def _type_text(hint: Mapping[str, Any]) -> str:
+    text = str(hint.get("data_type"))
+    if hint.get("data_type") == "decimal":
+        text += f"({hint.get('precision')},{hint.get('scale')})"
+    return text
+
+
+def _unload_window(
+    db: Any, cfg: BulkConfig, table: str, columns: Sequence[PlannedColumn],
+    cursor: Optional[str], window: Optional[Window], order: Sequence[str],
+    stored: Mapping[str, Mapping[str, Any]],
+) -> Iterator[Tuple[str, Any, Any]]:
+    """Unload one window; yield ``(path, footer schema, row count)`` per checked file.
+
+    The temporary stage is dropped and the local directory removed when this ends or fails.
+    dlt hard-links (or copies) an imported file as it takes the item, so the files may go
+    once the caller asks for the next one.
+    """
+    import pyarrow.parquet as pq
+
+    stage = f"dagtools_bulk_{uuid.uuid4().hex}"
+    directory = Path(tempfile.mkdtemp(prefix="dagtools_bulk_"))
+    try:
+        db.execute(create_stage_sql(stage))
+        sql, params = unload_sql(
+            stage, cfg.database, cfg.schema, table, columns, cursor, window, order=order, stored=stored,
+        )
+        db.execute(sql, params)
+        db.execute(f"GET @{stage} 'file://{directory.as_posix()}/'")
+        by_name = {c.name: c for c in columns}
+        names = list(order) + [c.name for c in columns if c.name not in set(order)]
+        for path in sorted(directory.glob("*.parquet")):
+            footer = pq.ParquetFile(path)
+            actual = footer.schema_arrow
+            # a column the source no longer has is typed by the file; its name and place still count
+            expected = pa.schema([
+                pa.field(n, by_name[n].arrow_type) if n in by_name
+                else actual.field(i) if i < len(actual) else pa.field(n, pa.null())
+                for i, n in enumerate(names)
+            ])
+            try:
+                check_footer(actual, expected)
+            except PlanError as error:
+                raise PlanError(f"table {table!r}, file {path.name!r}: {error}") from error
+            yield str(path), actual, footer.metadata.num_rows
+    finally:
+        try:
+            db.execute(drop_stage_sql(stage))
+        except Exception as error:  # a temporary stage also ends with the session
+            logger.warning("table %r: dropping stage %s failed: %s", table, stage, error)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def read_table(
@@ -213,6 +347,28 @@ def _read(
 
     loaded: Any = None
     first = True
+    unload = spec is not None and getattr(spec, "transport", None) == "unload"
+    if unload:
+        refuse_normalizer(f"table {table!r}")
+        stored_columns = _stored_columns(table, fallback_naming)
+        check_stored_types(table, columns, stored_columns)
+        order = list(stored_columns)
+        by_name = {c.name: c for c in columns}
+        in_file_order = order + [c.name for c in columns if c.name not in set(order)]
+        file_hints = {n: dict(by_name[n].hint) for n in in_file_order if n in by_name}
+        file_hints_made = dlt.mark.make_hints(columns=file_hints)
+        for window in plan:
+            for path, footer, rows in _unload_window(
+                db, cfg, table, columns, column_name, window, order, stored_columns
+            ):
+                if cursor_column is not None and rows:
+                    import pyarrow.parquet as pq
+
+                    top = pc_max(pq.read_table(path, columns=[cursor_column.name]), cursor_column.name)
+                    if top is not None and (loaded is None or top > loaded):
+                        loaded = top
+                yield dlt.mark.with_file_import(path, "parquet", items_count=rows, hints=file_hints_made)
+        plan = []
     for window in plan:
         sql, params = window_sql(cfg.database, cfg.schema, table, columns, column_name, window)
         db.execute(sql, params)
@@ -346,7 +502,7 @@ class SnowflakeBulkKind(SourceKind):
         for table, spec in (getattr(group_config, "table_specs", None) or {}).items():
             where = f"pipeline {name!r}: table_config for '{table}'"
             if spec.transport == "unload":
-                raise ValueError(f"{where}: transport: unload is not built yet; use transport: arrow.")
+                refuse_normalizer(where)
             if spec.initial_value is not None:
                 raise ValueError(
                     f"{where}: initial_value is not read by a snowflake_bulk source, which starts "

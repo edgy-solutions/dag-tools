@@ -6,6 +6,8 @@ records every statement. The tables, columns and credentials are synthetic.
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -67,13 +69,20 @@ class World:
     id_widths: Any = field(default_factory=lambda: cycle([pa.int8(), pa.int32(), pa.int64()]))
     batch_rows: int = 2
     huge_id: bool = False
+    names: List[str] = field(default_factory=lambda: ["id", "note", "day"])
+    unload_types: Dict[str, Any] = field(default_factory=dict)
+    stages: Dict[str, List[Path]] = field(default_factory=dict)
+    stage_dir: Optional[Path] = None
+    fail_on: Optional[str] = None
     calls: List[Tuple[str, Optional[Dict[str, Any]]]] = field(default_factory=list)
     connections: List["FakeConnection"] = field(default_factory=list)
     credentials: List[Dict[str, Any]] = field(default_factory=list)
 
     def windows(self) -> List[Dict[str, Any]]:
-        return [p or {} for sql, p in self.calls if sql.startswith("SELECT") and "MIN(" not in sql
-                and not sql.startswith("DESCRIBE")]
+        return [p or {} for sql, p in self.calls if sql.startswith(("SELECT", "COPY")) and "MIN(" not in sql]
+
+    def statements(self, start: str) -> List[str]:
+        return [s for s, _ in self.calls if s.startswith(start)]
 
     def selects(self) -> List[str]:
         return [s for s, _ in self.calls if s.startswith("SELECT") and "MIN(" not in s]
@@ -84,6 +93,40 @@ class FakeCursor:
         self.world, self.connection, self._params = world, connection, None
         self._sql = ""
 
+    def _unload(self, sql: str) -> None:
+        import pyarrow.parquet as pq
+
+        stage = re.search(r"COPY INTO @(\S+)", sql).group(1)  # type: ignore[union-attr]
+        aliases = re.findall(r'AS "([^"]+)"', sql)
+        types = {"id": pa.int32(), "note": pa.string(), "day": pa.date32(), "qty": pa.int32()}
+        types.update(self.world.unload_types)
+        rows = self._selected()
+        step = self.world.batch_rows
+        folder = self.world.stage_dir / stage  # type: ignore[operator]
+        folder.mkdir(parents=True, exist_ok=True)
+        files = []
+        for number, start in enumerate(range(0, len(rows), step)):
+            chunk = rows[start:start + step]
+            cols = {}
+            for name in aliases:
+                present = {d.name for d in self.world.descriptions}
+                if name in self.world.names and name in present:
+                    at = self.world.names.index(name)
+                    cols[name] = pa.array([r[at] for r in chunk], type=types[name])
+                else:
+                    cols[name] = pa.nulls(len(chunk), types.get(name, pa.int32()))
+            path = folder / f"data_{number}_0_0.snappy.parquet"
+            pq.write_table(pa.table(cols), path)
+            files.append(path)
+        self.world.stages[stage] = files
+
+    def _get(self, sql: str) -> None:
+        stage, target = re.search(r"GET @(\S+) 'file://([^']+)'", sql).groups()  # type: ignore[union-attr]
+        if not Path(target).is_dir():
+            raise RuntimeError("The local path is not a directory")
+        for path in self.world.stages[stage]:
+            shutil.copy(path, Path(target) / path.name)
+
     def describe(self, sql: str) -> List[Any]:
         self.world.calls.append(("DESCRIBE " + sql, None))
         return list(self.world.descriptions)
@@ -91,6 +134,13 @@ class FakeCursor:
     def execute(self, sql: str, params: Optional[Dict[str, Any]] = None) -> "FakeCursor":
         self.world.calls.append((sql, params))
         self._sql, self._params = sql, params
+        step = next((k for k in ("CREATE", "COPY", "GET", "DROP") if sql.startswith(k)), None)
+        if step and self.world.fail_on == step:
+            raise RuntimeError(f"{step} failed")
+        if step == "COPY":
+            self._unload(sql)
+        elif step == "GET":
+            self._get(sql)
         return self
 
     def fetchone(self) -> Tuple[Any, Any]:
@@ -118,11 +168,14 @@ class FakeCursor:
             ids = [r[0] for r in chunk]
             if self.world.huge_id:
                 ids, width = [5_000_000_000 for _ in chunk], pa.int64()
-            yield pa.table({
+            cols = {
                 "id": pa.array(ids, type=width),
                 "note": pa.array([r[1] for r in chunk], type=pa.string()),
                 "day": pa.array([r[2] for r in chunk], type=pa.date32()),
-            })
+            }
+            for at, name in enumerate(self.world.names[3:], start=3):
+                cols[name] = pa.array([r[at] for r in chunk], type=pa.int32())
+            yield pa.table(cols)
 
     def close(self) -> None:
         pass
@@ -149,6 +202,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> World:
         w.connections.append(conn)
         return conn
 
+    w.stage_dir = tmp_path / "fake_stages"
     monkeypatch.setattr(bulk, "connect", fake_connect)
     monkeypatch.setenv("DLT_DATA_DIR", str(tmp_path / "dlt_data"))
     monkeypatch.setenv("SF_TEST_PASSWORD", "s3cret")
@@ -272,8 +326,6 @@ REFUSALS = [
      ["pipeline 'p'", "query_callback", "not supported by this kind"]),
     ("include_blobs", pipeline_attrs(CURSOR, include_blobs={"orders": ["note"]}),
      ["include_blobs", "'p'"]),
-    ("unload", pipeline_attrs({**CURSOR, "transport": "unload"}),
-     ["'p'", "orders", "transport", "not built yet"]),
     ("window_days_no_cursor", pipeline_attrs({"primary_key": "id", "window_days": 30}),
      ["'p'", "orders", "window_days", "cursor"]),
     ("horizon_days_no_cursor", pipeline_attrs({"primary_key": "id", "horizon_days": 30}),
@@ -297,8 +349,8 @@ def test_each_refusal_fails_the_component_load_naming_pipeline_table_and_key(
 
 
 def test_the_same_refusals_hold_on_the_dev_loop(tmp_path: Path, world: World) -> None:
-    text = failure(tmp_path, pipeline_attrs({**CURSOR, "transport": "unload"}), build_only=True)
-    assert "not built yet" in text and "orders" in text
+    text = failure(tmp_path, pipeline_attrs({**CURSOR, "initial_value": "2020-01-01"}), build_only=True)
+    assert "initial_value" in text and "orders" in text
 
 
 @pytest.mark.parametrize("key,value", [("transport", "arrow"), ("window_days", 30), ("horizon_days", 5)])
@@ -514,3 +566,218 @@ def test_the_component_materializes_the_table_through_dagster(
     assert result.success
     assert query(tmp_path, "select count(*) from raw.orders") == [(6,)]
     assert all(c.closed for c in world.connections)
+
+
+# ----------------------------------------------------------------------------- transport: unload
+
+UNLOAD = {**CURSOR, "transport": "unload"}
+
+
+def dlt_columns_of(unit: Any, table: str = "orders") -> Dict[str, Tuple[Any, ...]]:
+    columns = unit.pipeline.default_schema.tables[table]["columns"]
+    return {
+        n: (c.get("data_type"), c.get("nullable"), c.get("precision"), c.get("scale"))
+        for n, c in columns.items() if not n.startswith("_dlt_")
+    }
+
+
+def duck_columns(path: Path) -> List[Tuple[Any, ...]]:
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        return con.execute(
+            "select column_name, data_type, is_nullable, numeric_precision, numeric_scale "
+            "from information_schema.columns where table_schema='raw' and table_name='orders' "
+            "order by ordinal_position"
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def test_both_transports_give_the_same_schema_and_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    seen = {}
+    for transport in ("arrow", "unload"):
+        sub = tmp_path / transport
+        sub.mkdir()
+        monkeypatch.setenv("DLT_DATA_DIR", str(sub / "dlt_data"))
+        unit = run(sub, pipeline_attrs({**CURSOR, "transport": transport}, **MERGE))
+        seen[transport] = (
+            dlt_columns_of(unit), duck_columns(sub / "out.duckdb"),
+            query(sub, "select id, note, day from raw.orders order by id"),
+        )
+    assert seen["arrow"] == seen["unload"]
+    assert seen["unload"][0]["id"] == ("bigint", False, 32, None)
+    assert len(seen["unload"][2]) == 6
+    assert world.statements("COPY") and world.statements("SELECT \"")
+
+
+def test_the_stage_is_created_loaded_from_fetched_and_dropped_on_success(tmp_path: Path, world: World) -> None:
+    run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    steps = [s.split(" ")[0] for s, _ in world.calls if s.startswith(("CREATE", "COPY", "GET", "DROP"))]
+    assert steps == ["CREATE", "COPY", "GET", "DROP"]
+    stage = world.statements("CREATE")[0].split()[-1]
+    assert world.statements("DROP") == [f"DROP STAGE IF EXISTS {stage}"]
+    assert world.statements("COPY")[0].startswith(f"COPY INTO @{stage} ")
+    assert all(c.closed for c in world.connections)
+
+
+@pytest.fixture
+def local_dirs(monkeypatch: pytest.MonkeyPatch) -> List[Path]:
+    import tempfile
+
+    made: List[Path] = []
+    real = tempfile.mkdtemp
+
+    def record(*a: Any, **k: Any) -> str:
+        path = real(*a, **k)
+        made.append(Path(path))
+        return path
+
+    monkeypatch.setattr(bulk.tempfile, "mkdtemp", record)
+    return made
+
+
+def test_the_local_files_are_removed_after_a_good_load(tmp_path: Path, world: World, local_dirs: List[Path]) -> None:
+    run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    assert local_dirs and not any(d.exists() for d in local_dirs)
+    assert query(tmp_path, "select count(*) from raw.orders") == [(6,)]
+
+
+@pytest.mark.parametrize("step", ["CREATE", "COPY", "GET", "footer", "import"])
+def test_the_stage_is_dropped_and_the_files_removed_when_any_step_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World, local_dirs: List[Path], step: str
+) -> None:
+    if step in ("CREATE", "COPY", "GET"):
+        world.fail_on = step
+    elif step == "footer":
+        world.unload_types["id"] = pa.int64()
+    else:
+        def refuse(*a: Any, **k: Any) -> Any:
+            raise RuntimeError("import failed")
+
+        monkeypatch.setattr(bulk.dlt.mark, "with_file_import", refuse)
+    text = failure(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    said = {"CREATE": "CREATE failed", "COPY": "COPY failed", "GET": "GET failed",
+            "footer": "column 'id'", "import": "import failed"}[step]
+    assert said in text, text
+    stage = world.statements("CREATE")[0].split()[-1]
+    assert world.statements("DROP") == [f"DROP STAGE IF EXISTS {stage}"]
+    assert local_dirs and not any(d.exists() for d in local_dirs)
+    assert all(c.closed for c in world.connections)
+
+
+def test_a_footer_that_differs_from_the_plan_fails_naming_the_table_and_column(tmp_path: Path, world: World) -> None:
+    world.unload_types["note"] = pa.large_string()
+    text = failure(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    assert "orders" in text and "'note'" in text and "large_string" in text
+
+
+def test_a_normalizer_that_adds_dlt_columns_refuses_unload_at_load_and_at_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    for setting in ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_ID", "NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID"):
+        monkeypatch.setenv(setting, "true")
+        with pytest.raises(Exception) as caught:
+            _component(tmp_path, monkeypatch, pipeline_attrs(UNLOAD))
+        text = chain_text(caught.value)
+        assert setting in text and "'p'" in text and "orders" in text, text
+        assert setting in failure(tmp_path, pipeline_attrs(UNLOAD), build_only=True)
+        monkeypatch.delenv(setting)
+    run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))  # settings off: it loads
+
+
+def test_a_planned_type_that_conflicts_with_the_stored_type_is_refused_before_the_import(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs(UNLOAD, **MERGE)
+    unit = run(tmp_path, attrs)
+    before = dlt_columns_of(unit)
+    world.descriptions = [D("id", "FIXED", 9, 0, False), D("note", "FIXED", 9, 0), D("day", "DATE")]
+    world.unload_types["note"] = pa.int32()
+    world.calls.clear()
+    text = failure(tmp_path, attrs)
+    assert "orders" in text and "'note'" in text and "text" in text and "bigint" in text, text
+    assert not world.statements("CREATE") and not world.statements("COPY")
+    assert dlt_columns_of(unit) == before
+    assert query(tmp_path, "select count(*) from raw.orders") == [(6,)]
+
+
+def test_the_unloaded_columns_follow_the_stored_table_and_a_new_column_goes_last(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs(UNLOAD, **MERGE)
+    run(tmp_path, attrs)
+    first = re.findall(r'AS "([^"]+)"', world.statements("COPY")[0])
+    assert first == ["id", "note", "day"]
+    # the source now lists the new column first; the file must still put it last
+    world.names.append("qty")
+    world.rows = [r + (i * 10,) for i, r in enumerate(ROWS)]
+    world.descriptions = [D("qty", "FIXED", 9, 0)] + list(DESCRIPTIONS)
+    world.calls.clear()
+    run(tmp_path, attrs)
+    assert re.findall(r'AS "([^"]+)"', world.statements("COPY")[0]) == ["id", "note", "day", "qty"]
+    cols = [c[0] for c in duck_columns(tmp_path / "out.duckdb") if not c[0].startswith("_dlt")]
+    assert cols == ["id", "note", "day", "qty"]
+    assert query(tmp_path, "select id, qty from raw.orders where id = 6") == [(6, 50)]
+
+
+def test_a_column_the_source_lost_is_unloaded_as_a_typed_null_in_its_stored_place(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs(UNLOAD, **MERGE)
+    run(tmp_path, attrs)
+    world.descriptions = [D("id", "FIXED", 9, 0, False), D("day", "DATE")]
+    world.calls.clear()
+    run(tmp_path, attrs)
+    sql = world.statements("COPY")[0]
+    assert re.findall(r'AS "([^"]+)"', sql) == ["id", "note", "day"]
+    assert 'CAST(NULL AS VARCHAR) AS "note"' in sql
+
+
+def test_windows_and_the_cursor_work_as_on_arrow_and_a_second_run_reads_from_the_stored_value(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs({**UNLOAD, "window_days": 30, "lookback_days": 5}, **MERGE)
+    unit = run(tmp_path, attrs)
+    assert world.windows() == [
+        {"lo": date(2020, 1, 5), "hi": date(2020, 2, 4)},
+        {"lo": date(2020, 2, 4), "hi": date(2020, 3, 5)},
+        {"lo": date(2020, 3, 5)},
+    ]
+    assert len(world.statements("CREATE")) == 3 and len(world.statements("DROP")) == 3
+    assert stored_cursor(unit) == date(2020, 3, 10)
+    world.calls.clear()
+    world.rows = [r for r in ROWS if r[0] != 6] + [(6, "f2", date(2020, 3, 10)), (7, "g", date(2020, 4, 1))]
+    unit = run(tmp_path, attrs)
+    assert world.windows() == [{"lo": date(2020, 3, 5)}]
+    assert query(tmp_path, "select id, note from raw.orders order by id") == [
+        (1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e"), (6, "f2"), (7, "g")]
+    assert stored_cursor(unit) == date(2020, 4, 1)
+
+
+def test_the_benchmark_script_prints_help_without_credentials() -> None:
+    import importlib.util
+
+    path = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_snowflake_bulk.py"
+    spec = importlib.util.spec_from_file_location("benchmark_snowflake_bulk", path)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    assert "--yes-run-against-snowflake" in module.build_parser().format_help()
+    with pytest.raises(SystemExit) as stop:
+        module.main([])
+    assert stop.value.code == 2
+    with pytest.raises(SystemExit) as stop:
+        module.main(["--table", "orders", "--database", "d", "--schema", "s", "--destination", "x.duckdb"])
+    assert stop.value.code == 2  # all given, but without the flag it does not run
+
+
+def test_a_normalizer_turned_on_after_the_load_still_refuses_unload_at_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    unit = runnable(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    monkeypatch.setenv("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_ID", "true")
+    with pytest.raises(Exception) as caught:
+        unit.run()
+    assert "NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_ID" in chain_text(caught.value) and "orders" in chain_text(caught.value)
+    assert not world.statements("CREATE")
