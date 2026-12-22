@@ -286,8 +286,9 @@ def _unload_window(
         by_name = {c.name: c for c in columns}
         names = list(order) + [c.name for c in columns if c.name not in set(order)]
         for path in sorted(directory.glob("*.parquet")):
-            footer = pq.ParquetFile(path)
-            actual = footer.schema_arrow
+            # read_metadata closes the file, which Windows needs before the directory can go
+            footer = pq.read_metadata(path)
+            actual = footer.schema.to_arrow_schema()
             # a column the source no longer has is typed by the file; its name and place still count
             expected = pa.schema([
                 pa.field(n, by_name[n].arrow_type) if n in by_name
@@ -298,13 +299,15 @@ def _unload_window(
                 check_footer(actual, expected)
             except PlanError as error:
                 raise PlanError(f"table {table!r}, file {path.name!r}: {error}") from error
-            yield str(path), actual, footer.metadata.num_rows
+            yield str(path), actual, footer.num_rows
     finally:
         try:
             db.execute(drop_stage_sql(stage))
         except Exception as error:  # a temporary stage also ends with the session
             logger.warning("table %r: dropping stage %s failed: %s", table, stage, error)
         shutil.rmtree(directory, ignore_errors=True)
+        if directory.exists():
+            logger.warning("table %r: the local unload directory %s could not be removed", table, directory)
 
 
 def read_table(

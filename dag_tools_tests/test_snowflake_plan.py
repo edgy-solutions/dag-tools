@@ -74,7 +74,7 @@ def test_arrow_round_trips_to_the_same_dlt_type(desc, arrow, hint):
 
 
 def test_the_connector_type_code_is_named():
-    from snowflake.connector.constants import FIELD_ID_TO_NAME
+    FIELD_ID_TO_NAME = pytest.importorskip("snowflake.connector.constants").FIELD_ID_TO_NAME
 
     code = next(k for k, v in FIELD_ID_TO_NAME.items() if v == "TIMESTAMP_LTZ")
     assert plan_column(D("a", code), NAMING).type_name == "TIMESTAMP_LTZ"
