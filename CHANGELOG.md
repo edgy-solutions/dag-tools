@@ -10,6 +10,12 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
+## Unreleased
+
+### Added
+
+- Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
+
 ## 0.26.0 — 2026-12-20
 
 Cut at `d120de6`, the merge of #247. It carries everything merged since `v0.25.3`: #229, #243, #246 and #247.
