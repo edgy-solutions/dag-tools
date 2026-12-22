@@ -49,9 +49,15 @@ def asset_keys_to_dataset_urn_converter(
     platform: Optional[str] = None,
     environments: Optional[List[str]] = None,
     platforms: Optional[List[str]] = None,
-    filesystem_platforms: Optional[List[str]] = None
+    filesystem_platforms: Optional[List[str]] = None,
+    env: Optional[str] = None,
 ) -> Optional[DatasetUrn]:
-    """Convert asset key back to dataset urn for generic unmapped lineage."""
+    """Convert asset key back to dataset urn for generic unmapped lineage.
+
+    ``env``, when given, is the URN's environment whatever the key holds; left out, the
+    environment is read from the key as before (``prod`` when the key names none). The
+    name is built the same way either way.
+    """
     environments = environments or ["prod", "uat", "sandbox", "dev", "test"]
     platforms = platforms or ["clickhouse", "snowflake", "postgres"]
     filesystem_platforms = filesystem_platforms or ["s3", "abs", "filesystem"]
@@ -78,14 +84,28 @@ def asset_keys_to_dataset_urn_converter(
         head = asset_key[0].lower()
         name = f"{head}.{path}" if path else head
     
-    # Use the specified environment fabric if present, else fallback to 'prod'
-    env = asset_key[0] if fabric_present else 'prod'
+    # A fixed environment wins; else the key's environment fabric if present, else 'prod'.
+    if not env:
+        env = asset_key[0] if fabric_present else 'prod'
     
     return DatasetUrn(
         platform=platform,
         env=env,
         name=name,
     )
+
+def _fixed_env(value: Optional[str]) -> Optional[str]:
+    """The component's opt-in ``env``, upper-cased and checked as DataHub's own config
+    checks it, so a mistyped value fails when definitions load, not in the catalog."""
+    if not value:
+        return None
+    from datahub.configuration.source_common import ALL_ENV_TYPES
+
+    env = value.strip().upper()
+    if env not in ALL_ENV_TYPES:
+        raise ValueError(f"DatahubLineageComponent env must be one of {sorted(ALL_ENV_TYPES)}, found {value!r}")
+    return env
+
 
 def _extract_upstream_urns(metadata: Any) -> List[str]:
     """Pull the ``datahub.inputs`` URN strings off a materialization's metadata.
@@ -119,6 +139,42 @@ def _extract_upstream_urns(metadata: Any) -> List[str]:
         elif isinstance(c, str):
             out.append(c)
     return out
+
+
+def _declared_upstream_urns(sensor_context: Any, asset_key: Any) -> List[str]:
+    """``datahub.inputs`` from the asset's DEFINITION metadata.
+
+    The dlt translator declares each source there, with the source's real
+    platform; a materialization's metadata does not carry it. Best-effort,
+    like the graph read: no repository means nothing declared.
+    """
+    try:
+        repository_def = sensor_context.repository_def
+        if repository_def is None:
+            return []
+        return _extract_upstream_urns(repository_def.asset_graph.get(asset_key).metadata)
+    except Exception as e:
+        sensor_context.log.warning(f"Could not read declared upstreams for {asset_key}: {e}")
+        return []
+
+
+def _declares_parent(parent_path: Sequence[str], declared: Sequence[str], converters: Sequence[Any]) -> bool:
+    """Whether one of the declared URNs is this parent's physical URN: the URN a
+    converter makes from the parent's key on the declared URN's platform, which is
+    how ``get_datahub_metadata`` built it."""
+    for urn in declared:
+        try:
+            platform = DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
+        except Exception:
+            continue
+        for convert in converters:
+            try:
+                made = convert(list(parent_path), platform)
+            except Exception:
+                continue
+            if made is not None and made.urn() == urn:
+                return True
+    return False
 
 
 def _extract_table_schema(metadata: Any) -> Any:
@@ -293,7 +349,8 @@ def _physical_urn_for_asset(
 
 
 def _graph_upstream_urns(
-    sensor_context: Any, asset_key: Any, generator: Any, physical_resolver: Any = None
+    sensor_context: Any, asset_key: Any, generator: Any, physical_resolver: Any = None,
+    declared_parent: Any = None,
 ) -> List[str]:
     """Upstream URNs taken from the Dagster asset graph itself.
 
@@ -330,6 +387,10 @@ def _graph_upstream_urns(
 
     urns: List[str] = []
     for parent in parents or []:
+        # A parent whose physical URN the asset already declares gets no
+        # second, dagster-platform URN beside it.
+        if declared_parent is not None and declared_parent(parent):
+            continue
         try:
             # Prefer the parent's PHYSICAL urn so lineage links table to
             # table. Falls back to the dagster-platform urn for parents
@@ -407,6 +468,16 @@ class DatahubLineageComponent(Component, Resolvable, Model):
         ))
     ] = field(default_factory=lambda: list(FILESYSTEM_PLATFORMS))
 
+    env: Annotated[
+        Optional[str],
+        Resolver.default(description=(
+            "Opt-in fixed environment (for example PROD) for every URN the sensor builds: "
+            "datasets named from asset keys, dagster-platform datasets, and jobs. Unset "
+            "(the default), the environment comes from the asset key, else prod. URNs an "
+            "asset declares in datahub.inputs are published as declared."
+        )),
+    ] = None
+
     log_platform_mappings: Annotated[
         Dict[str, str],
         Resolver.default(description="Mapping of log metadata keys to DataHub platform names.")
@@ -458,6 +529,7 @@ class DatahubLineageComponent(Component, Resolvable, Model):
 
     def build_defs(self, context: ComponentLoadContext) -> dg.Definitions:
         """Constructs and returns the DataHub sensor definition."""
+        fixed_env = _fixed_env(self.env)
         
         # We wrap the context's Definitions retrieval inside the sensor's execution to prevent initialization loops
         def get_defs():
@@ -471,7 +543,8 @@ class DatahubLineageComponent(Component, Resolvable, Model):
                 platform=platform, 
                 environments=self.environments, 
                 platforms=self.platforms, 
-                filesystem_platforms=self.filesystem_platforms
+                filesystem_platforms=self.filesystem_platforms,
+                env=fixed_env,
             )
         
         def asset_lineage_extractor(
@@ -581,15 +654,25 @@ class DatahubLineageComponent(Component, Resolvable, Model):
                 # TextMetadataValue and appended the raw ``.value`` — which for
                 # the list case would have nested a list inside the list.
                 upstreams_uris = _extract_upstream_urns(mat.metadata)
+                # ...and from the asset's definition, where the dlt translator
+                # declares each source with its real platform.
+                for urn in _declared_upstream_urns(sensor_context, mat.asset_key):
+                    if urn not in upstreams_uris:
+                        upstreams_uris.append(urn)
 
                 # ...plus whatever the asset graph already knows. Assets
                 # normally declare dependencies with deps=[...] or a function
                 # argument, neither of which writes datahub.inputs, so without
                 # this the catalog records the asset but none of its lineage.
                 # Deduplicated because an asset may declare both.
+                declared_urns = list(upstreams_uris)
                 for urn in _graph_upstream_urns(
                     sensor_context, mat.asset_key, dagster_generator,
                     physical_resolver=_resolve_parent_physical,
+                    declared_parent=lambda parent: _declares_parent(
+                        parent.path, declared_urns,
+                        (_bound_converter, asset_keys_to_dataset_urn_converter),
+                    ),
                 ):
                     if urn not in upstreams_uris:
                         upstreams_uris.append(urn)
@@ -733,7 +816,10 @@ class DatahubLineageComponent(Component, Resolvable, Model):
             datahub_client_config=DatahubClientConfig(**client_params)
         )
         
-        # Override the defaults
+        # Override the defaults. A fixed environment also reaches the plugin's own URNs
+        # (dagster-platform datasets, jobs); unset, the plugin keeps its default.
+        if fixed_env:
+            dh_config = dh_config.model_copy(update={'env': fixed_env})
         dh_config = dh_config.model_copy(update={
             'asset_keys_to_dataset_urn_converter': _bound_converter, 
             'asset_lineage_extractor': asset_lineage_extractor, 
