@@ -25,6 +25,25 @@ LEGACY_ALIASES: FrozenSet[str] = frozenset({"sql_database", "postgres", "duckdb"
 _NEAR_MISS_CUTOFF = 0.8
 
 
+def _run_scope(context: Any, pipeline: Any) -> Any:
+    """The dlt source the asset runs and, for a subset run, the resource names selected."""
+    from dagster_dlt.constants import META_KEY_SOURCE, META_KEY_TRANSLATOR
+    from dagster_dlt.translator import DltResourceTranslatorData
+
+    metadata = next(iter(context.assets_def.metadata_by_key.values()))
+    source = metadata[META_KEY_SOURCE]
+    if not context.is_subset:
+        return source, None
+    translator = metadata[META_KEY_TRANSLATOR]
+    names = [
+        name for name, resource in source.selected_resources.items()
+        if translator.get_asset_spec(
+            DltResourceTranslatorData(resource=resource, pipeline=pipeline)
+        ).key in context.selected_asset_keys
+    ]
+    return source, names
+
+
 class SourceKind:
     """Interface for one kind of dlt source. Subclass and register."""
 
@@ -104,6 +123,14 @@ class SourceKind:
             yield from execute_recorded(
                 context, dlt, pipeline=pipeline, config=config, run_kwargs=run_kwargs
             )
+            return
+        settings = getattr(config, "incremental_settings", None)
+        if settings:
+            from dag_tools.asset_wrappers.window_load import window_run
+
+            source, names = _run_scope(context, pipeline)
+            with window_run(pipeline, source, settings, names):
+                yield from dlt.run(context=context, **run_kwargs)
             return
         yield from dlt.run(context=context, **run_kwargs)
 

@@ -12,6 +12,28 @@ it back are named.
 
 ## Unreleased
 
+### Summary
+
+- **Signatures:** none changed; additive optional fields only. `DltAssetGroupConfig` gains `incremental_settings`
+  (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and `window_delete` (all default `None`).
+- **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
+  `build_incremental_settings`.
+- **Defaults:** none changed. Without the incremental keys a table loads as before.
+- **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
+  (see below).
+
+### Added: incremental settings on SQL tables
+
+Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
+
+- `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime). A date cursor needs a whole number of days and refuses a fraction (2.0 is accepted); a datetime cursor accepts a fraction. The window start and the cap are computed on instants, the same ones dlt's own lag and "now" give, including across a daylight-saving change for `ZoneInfo` and pendulum values.
+- `cursor_cap: now`: before the run, clamp the stored cursor to the time it was extracted (recorded as `extract_started_at` in the resource's state with the cursor), clearing its boundary hashes when it clamps. With no recorded time it clamps to the current time.
+- `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
+- `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server. From 24.5 (ClickHouse PR #62195) the delete waits according to `lightweight_deletes_sync`, so the run reads that setting too and fails before deleting or loading anything if it is 0 (1 waits for the current replica only); before 24.5 a lightweight delete always waits (before ClickHouse PR #62195, `InterpreterDeleteQuery.cpp` forces `mutations_sync = 2`), so nothing is read there.
+- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` on a table whose effective write disposition is append, without `load: window`, is refused (the cap re-reads rows at the clamped value, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
+
+Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
+
 ### Added
 
 - Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
