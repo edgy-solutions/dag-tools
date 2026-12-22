@@ -34,6 +34,10 @@ Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With
 
 Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
 
+### Added
+
+- Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
+
 ## 0.26.0 — 2026-12-20
 
 Cut at `d120de6`, the merge of #247. It carries everything merged since `v0.25.3`: #229, #243, #246 and #247.
