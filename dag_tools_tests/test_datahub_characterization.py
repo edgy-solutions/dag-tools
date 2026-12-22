@@ -13,9 +13,13 @@ The steps, for the job named by DAGTOOLS_CHAR_JOB:
 1. dag-tools publishes through its real path: a defs folder with the dlt, dbt and
    DataHub lineage components, loaded as a deployment loads it; every asset
    materializes on an ephemeral instance; the lineage sensor ticks before (to set
-   its cursor) and after. The dbt component runs its own `datahub ingest`.
+   its cursor) and after. The dbt component runs its own `datahub ingest`; in the
+   `dbt` job it does not (no `datahub_config`, no dlt, no Postgres), so what the
+   sensor alone publishes for dbt assets is the baseline.
 2. DataHub's own recipe for each platform runs once per row in
-   datahub_characterization/rows.py; each row is rolled back before the next.
+   datahub_characterization/rows.py; each row is rolled back before the next. The
+   `dbt` job's recipe reads the manifest and catalog of its project, which exist only
+   after `dbt docs generate` has run (RUNTIME_BASE).
 """
 from __future__ import annotations
 
@@ -24,9 +28,10 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
 
@@ -88,15 +93,17 @@ CLICKHOUSE_DEST: Dict[str, Any] = {
 }
 
 
-def _dbt_and_lineage(root: Path, defs: Path, fixture: str) -> None:
-    """The dbt project on ClickHouse (it publishes through its own `datahub ingest`),
-    then the lineage component, as a deployment writes them."""
+def _dbt_and_lineage(root: Path, defs: Path, fixture: str, own_ingest: bool = True) -> Path:
+    """The dbt project on ClickHouse (it publishes through its own `datahub ingest`,
+    unless `own_ingest` is False: plain `dbt build`), then the lineage component, as a
+    deployment writes them. Returns the copied project."""
     dbt_dir = root / fixture
     shutil.copytree(HERE / "fixtures" / fixture, dbt_dir)
-    _component_yaml(defs / "b_dbt", "dag_tools.components.dbt_project.CustomDbtProjectComponent", {
-        "project": str(dbt_dir),
-        "datahub_config": {"server": GMS},
-    })
+    dbt_attributes: Dict[str, Any] = {"project": str(dbt_dir)}
+    if own_ingest:
+        dbt_attributes["datahub_config"] = {"server": GMS}
+    _component_yaml(defs / "b_dbt", "dag_tools.components.dbt_project.CustomDbtProjectComponent",
+                    dbt_attributes)
     _component_yaml(defs / "c_lineage", "dag_tools.components.datahub_lineage.DatahubLineageComponent", {
         "datahub_config": {"server": GMS},
         "default_status": "RUNNING",
@@ -109,6 +116,7 @@ def _dbt_and_lineage(root: Path, defs: Path, fixture: str) -> None:
     if parsed.returncode != 0:
         pytest.fail("dbt parse failed:\n" + (parsed.stdout + parsed.stderr)[-4000:], pytrace=False)
     os.environ["DBT_PROFILES_DIR"] = str(dbt_dir)
+    return dbt_dir
 
 
 def _postgres_project(root: Path) -> Path:
@@ -202,9 +210,54 @@ def _superset_objects() -> None:
         pytest.fail(f"Superset did not keep the dashboard layout: {stored.text[:2000]}", pytrace=False)
 
 
-PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project}
+CLICKHOUSE_HTTP = "http://127.0.0.1:58123/"
+
+
+def _clickhouse_sql(statement: str) -> None:
+    """One statement over ClickHouse's HTTP interface (user and password `char`)."""
+    request = urllib.request.Request(CLICKHOUSE_HTTP, data=statement.encode(), method="POST")
+    request.add_header("X-ClickHouse-User", "char")
+    request.add_header("X-ClickHouse-Key", "char")
+    with urllib.request.urlopen(request, timeout=60) as response:
+        response.read()
+
+
+def _dbt_project(root: Path) -> Path:
+    """Only dbt on ClickHouse and the lineage component: no dlt, no Postgres, and the dbt
+    component has no `datahub_config`, so it runs plain `dbt build` and ingests nothing.
+    The baseline is what the sensor alone publishes for dbt assets."""
+    _clickhouse_sql("create database if not exists char_dock")
+    _clickhouse_sql("create table if not exists char_dock.gate_passes "
+                    "(pass_id UInt32, crate_id UInt32) engine = MergeTree order by pass_id")
+    _clickhouse_sql("insert into char_dock.gate_passes values (1, 1), (2, 3)")
+    defs = _new_defs(root)
+    _dbt_and_lineage(root, defs, "dbt_only", own_ingest=False)
+    return defs
+
+
+PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project,
+            "dbt": _dbt_project}
 # What a job builds beside DataHub after dag-tools has published and the baseline is read.
 AFTER_BASELINE = {"superset": _superset_objects}
+
+
+def _dbt_artifacts(work: Path) -> Dict[str, Any]:
+    """The dbt recipe reads the project's manifest and catalog. The manifest is there
+    after dag-tools' build; the catalog comes from `dbt docs generate`, run here."""
+    project = work / "dbt_only"
+    env = dict(os.environ, DBT_PROFILES_DIR=str(project))
+    docs = subprocess.run(
+        ["dbt", "docs", "generate", "--project-dir", str(project), "--profiles-dir", str(project)],
+        env=env, capture_output=True, text=True,
+    )
+    if docs.returncode != 0:
+        pytest.fail("dbt docs generate failed:\n" + (docs.stdout + docs.stderr)[-4000:], pytrace=False)
+    return {"manifest_path": str(project / "target" / "manifest.json"),
+            "catalog_path": str(project / "target" / "catalog.json")}
+
+
+# Settings a recipe can only have at runtime, per job: merged into the base of every row.
+RUNTIME_BASE: Dict[str, Callable[[Path], Dict[str, Any]]] = {"dbt": _dbt_artifacts}
 # Entities whose emitted references are recorded. Superset datasets too: the upstream a
 # Superset dataset names may not be in the catalog, and then no edge shows.
 REFERENCE_TYPES = {"superset": ("chart", "dashboard", "dataset")}
@@ -342,7 +395,9 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
     env = harness.cli_env(GMS)
     log = work / "recipes.log"
     out: Dict[str, Any] = {}
-    for source_type, base, rows in JOBS[JOB]:
+    runtime = RUNTIME_BASE[JOB](work) if JOB in RUNTIME_BASE else {}
+    for source_type, base_settings, rows in JOBS[JOB]:
+        base = {**base_settings, **runtime}
         per_row: Dict[str, Any] = {}
         for name, settings in rows:
             run_id = f"char-{source_type}-{name.replace(' ', '-')}-{uuid.uuid4().hex[:6]}"

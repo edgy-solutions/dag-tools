@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [postgres, mssql, superset]
+        job: [postgres, mssql, superset, dbt]
         server: [oldest, current]
 
     steps:
@@ -135,7 +135,7 @@ jobs:
           # A uv-managed Python: it ships the headers the ClickHouse plugin needs to build zstd.
           uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/recipes"
           uv pip install --python "$RUNNER_TEMP/recipes/bin/python" \
-            "acryl-datahub[datahub-rest,postgres,clickhouse,mssql,superset]==$version"
+            "acryl-datahub[datahub-rest,postgres,clickhouse,mssql,superset,dbt]==$version"
 
       - name: Record what DataHub holds
         env:
