@@ -10,28 +10,45 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.26.0 — 2026-12-20
 
-### Added: a fixed environment for DataHub URNs (opt-in)
+Cut at `d120de6`, the merge of #247. It carries everything merged since `v0.25.3`: #229, #243, #246 and #247.
 
-- `DatahubLineageComponent` gains `env` (default unset). Set (for example `env: PROD`), every URN the lineage
-  sensor builds carries that environment: datasets named from asset keys, the plugin's dagster-platform datasets,
-  and jobs. The value is upper-cased and checked against DataHub's environment names when definitions load, so a
-  mistyped value fails then. URNs an asset declares in `datahub.inputs` are published as declared. Names are
-  built as before; only the environment changes.
-- **Signatures:** `asset_keys_to_dataset_urn_converter` gains an optional keyword `env` (default `None`, meaning
-  the environment comes from the key as before). **Exports:** none changed. **Defaults:** none changed; without
-  `env:` every URN is as before.
-- Tests: `dag_tools_tests/test_datahub_fixed_env.py`.
+**Who is affected:**
+
+- **dlt pipelines whose sources declare a platform, with `DatahubLineageComponent`** (#246). The lineage sensor now
+  publishes each dlt table's source as `<platform>,<db>.<schema>.<table>`, where it used to publish `dagster,<key>`, so
+  the source joins the dataset DataHub's own source recipe ingests. **What to do:** nothing to turn on. The `dagster`
+  entities already in a catalog stay there until removed. A mixed-case source table
+  (`DockShifts`) is published lower-cased, so it joins the recipe's dataset only with `convert_urns_to_lowercase: true`
+  in that recipe. URN names, env and platforms are otherwise unchanged.
+- **Pipelines that add a `heal:` block** (#229, opt-in). They repair a destination table dropped or emptied outside
+  dlt, and fail the run before loading when the check cannot be made. Pipelines without a `heal:` block are unchanged
+  and nothing is queried.
+- **`DatahubLineageComponent` users who want one environment in every URN** (#247, opt-in): set `env:` (for
+  example `env: PROD`). Unset, every URN is as before. With `env:` set, a source that the dlt translator declares in
+  `datahub.inputs` keeps the environment it was declared with (PROD), while the tables and jobs take the set one.
+- **Anyone auditing a DataHub catalog** (#243): new read-only commands `dagtools datahub audit-urns` and
+  `compare-urns`. Supported from DataHub 1.1.
+
+**Not verified by anyone:**
+
+- `heal:` against a real ClickHouse server: the existence check, the emptiness probe and the drop ran on DuckDB only.
+- `heal:` through `RestateDltSyncComponent`: #229 passes the pipeline's heal exclusions (`heal_excluded`) into the
+  Restate dlt sync's `DltAssetGroupConfig`. That path was not run against a live Restate.
+- The declared-upstreams fix against a production catalog. It was verified in CI only: the characterization jobs
+  (#244, not in this release) published the declared Postgres and SQL Server source URNs on the oldest and current
+  DataHub server, and those URNs joined the recipes' datasets.
 
 ### Summary
 
-- **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
+- **Signatures:** none removed or narrowed; additive optional parameters and fields only. `asset_keys_to_dataset_urn_converter` gains an optional keyword `env` (default `None`). `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
 - **Exports:** none removed. Added: the package `dag_tools.datahub_audit` and the command group `dagtools datahub`
   (`audit-urns`, `compare-urns`); nothing existing changed.
-- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried.
+- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried. Without `env:` every DataHub URN is as before.
 - **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
   (both default false), and `table_config.<table>.heal` (`TableSpec.heal`, default `None`, follows the pipeline).
+  `env:` on `DatahubLineageComponent` (default unset).
 - **Who is affected:** pipelines WITH a `heal:` block fail the run, before loading anything, when the table check
   cannot be made (state restore, existence check or emptiness probe fails, or the destination has no SQL client).
   The error names the pipeline, the resources and the check, and says how to turn healing off. Pipelines without a
@@ -80,6 +97,17 @@ it back are named.
 - New command `dagtools datahub audit-urns` (read-only: GraphQL queries only) and new package `dag_tools.datahub_audit`. It reports datasets one platform names several ways and lineage edges that end at stubs. No signature, export or default of existing code changed; one new CLI command group and one new package.
 - `dagtools datahub compare-urns LEFT.json RIGHT.json --out FILE` compares two saved reports by logical table and by lineage edge; it connects to nothing. `audit-urns` is built for production use: output only to a new file (`--out`, required; `0o600` on POSIX), token only from `--token-env`, `--max-rps`, `--page-size` 1-500, a hard `--max-pages` limit (default 10000; reaching it is exit 2), server-side `--platform`/`--domain` scope, no telemetry, redirects refused, `http(s)://` addresses only. Lineage cut short at `--edge-count` (default 1000) exits 1, and the report lists what was skipped (`truncated_lineage`; counts `lineage_cut_short`, `upstream_edges_skipped`). Only dataset upstreams are lineage edges: a job a dataset's lineage lists as upstream is counted (`non_dataset_upstreams`), not read as a dataset. New workflow `datahub-servers.yml` (read-only permissions; nightly, and on changes to this package) runs the audit against the oldest and current DataHub server (`.github/datahub-servers.json`); supported from 1.1. No signature, export or default of existing code changed.
 
+### Added: a fixed environment for DataHub URNs (opt-in)
+
+- `DatahubLineageComponent` gains `env` (default unset). Set (for example `env: PROD`), every URN the lineage
+  sensor builds carries that environment: datasets named from asset keys, the plugin's dagster-platform datasets,
+  and jobs. The value is upper-cased and checked against DataHub's environment names when definitions load, so a
+  mistyped value fails then. URNs an asset declares in `datahub.inputs` are published as declared. Names are
+  built as before; only the environment changes.
+- **Signatures:** `asset_keys_to_dataset_urn_converter` gains an optional keyword `env` (default `None`, meaning
+  the environment comes from the key as before). **Exports:** none changed. **Defaults:** none changed; without
+  `env:` every URN is as before.
+- Tests: `dag_tools_tests/test_datahub_fixed_env.py`.
 
 ## 0.25.3 — 2026-12-17
 
