@@ -1,0 +1,12 @@
+version: 2
+models:
+  - name: bay_lifts
+    columns:
+      - name: bay
+      - name: cranes
+      - name: lift_tonnes
+  - name: gate_bays
+    columns:
+      - name: gate
+      - name: bay
+      - name: cranes

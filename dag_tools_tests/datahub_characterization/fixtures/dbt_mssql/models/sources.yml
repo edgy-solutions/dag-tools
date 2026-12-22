@@ -1,0 +1,11 @@
+version: 2
+# The tables dlt writes into ClickHouse from SQL Server: database char_wh, dataset
+# yard, so each is named yard___<table>. The source name starts with "dlt" (see the
+# postgres job's sources.yml). dlt writes the mixed-case table GateLogs as gate_logs;
+# the source names the physical table.
+sources:
+  - name: dlt_yard
+    schema: char_wh
+    tables:
+      - name: yard___cranes
+      - name: yard___gate_logs

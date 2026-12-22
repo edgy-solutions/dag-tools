@@ -40,6 +40,11 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
 )
 from dag_tools.asset_wrappers.dlt_heal_run import heal_before_run
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
+from dag_tools.asset_wrappers.window_load import (
+    window_adapter,
+    refuse_window_delete_elsewhere,
+    window_run,
+)
 from dag_tools.asset_wrappers.sources.sql_ct_database import sql_ct_database
 from dlt.sources.sql_database import sql_database
 from dlt.sources.filesystem import filesystem, read_parquet
@@ -435,6 +440,17 @@ def build_dlt_source(
         # runs, so only the read narrows.
         if config.select_columns:
             query_callback = _make_select_pushdown_adapter(config, query_callback)
+        extra_kwargs: Dict[str, Any] = {}
+        if config.incremental_settings:
+            refuse_window_delete_elsewhere(config.incremental_settings, dest_driver)
+            if any(
+                spec.lookback_days or spec.load == "window"
+                for spec in config.incremental_settings.values()
+            ):
+                extra_kwargs["table_adapter_callback"] = window_adapter(
+                    config.incremental_settings,
+                    config.pipeline_kwargs.get("table_adapter_callback"),
+                )
         source = func(
             defer_table_reflect=defer_table_reflect,
             credentials=base["creds"],
@@ -448,7 +464,8 @@ def build_dlt_source(
             # source constructor (dlt >= 1.23 dropped write_disposition from
             # sql_database()); they are applied via apply_hints / the translator.
             **{k: v for k, v in config.pipeline_kwargs.items()
-               if k not in ("write_disposition", "table_name")}
+               if k not in ("write_disposition", "table_name", *extra_kwargs)},
+            **extra_kwargs,
         ).parallelize()
 
         write_disposition = config.pipeline_kwargs.get("write_disposition")
@@ -680,6 +697,10 @@ class DltRunnable:
         )
         if healed:
             logger.warning("pipeline %r: healed %s", self.pipeline.pipeline_name, healed)
+        settings = getattr(self.config, "incremental_settings", None)
+        if settings:
+            with window_run(self.pipeline, self.source, settings):
+                return self.pipeline.run(self.source.parallelize(), **kwargs)
         return self.pipeline.run(self.source.parallelize(), **kwargs)
 
     def extract(self, **kwargs):

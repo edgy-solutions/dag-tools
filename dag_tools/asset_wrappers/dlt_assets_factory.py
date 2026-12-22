@@ -106,6 +106,109 @@ class TableSpec(BaseModel):
             "today's behaviour exactly."
         ),
     )
+    lookback_days: Optional[float] = PydanticField(
+        default=None,
+        gt=0,
+        description=(
+            "Re-read this many days before the stored cursor. Date and datetime "
+            "cursors only; checked against the reflected column at run time. "
+            "A date cursor needs whole days; a datetime cursor accepts a "
+            "fraction (it is counted in seconds). "
+            "Needs ``cursor``."
+        ),
+    )
+    cursor_cap: Optional[Literal["none", "now"]] = PydanticField(
+        default=None,
+        description=(
+            "``now`` moves the stored cursor back to the current time before "
+            "each run when it is ahead of it, so a future-dated row cannot hide "
+            "later rows. Needs ``cursor``. Unset or ``none`` changes nothing."
+        ),
+    )
+    load: Optional[Literal["window"]] = PydanticField(
+        default=None,
+        description=(
+            "``window`` appends, and deletes the destination rows at or after "
+            "the window start (stored cursor minus ``lookback_days``) between "
+            "normalize and load. Needs ``cursor``; not with ``history``. Unset "
+            "keeps today's write disposition."
+        ),
+    )
+    window_delete: Optional[Literal["mutation", "lightweight"]] = PydanticField(
+        default=None,
+        description=(
+            "ClickHouse only, with ``load: window``: how the window is deleted. "
+            "``mutation`` (the default there) works on older servers; "
+            "``lightweight`` needs ClickHouse 23.3 or newer and is refused on an "
+            "older server rather than replaced by a mutation."
+        ),
+    )
+
+
+def _refuse_incremental_settings(table: str, spec: "TableSpec") -> None:
+    """The load-time refusals for the incremental settings; each names table and key."""
+    if spec.load == "window" and spec.history:
+        raise ValueError(
+            f"table_config for '{table}': load: window cannot be combined with "
+            f"history: {spec.history}. A window deletes rows by cursor, and history "
+            f"keeps every version."
+        )
+    for key in ("lookback_days", "cursor_cap", "load"):
+        value = getattr(spec, key)
+        if value not in (None, "none") and not spec.cursor:
+            raise ValueError(
+                f"table_config for '{table}': {key} needs a cursor, because it "
+                f"acts on the stored cursor value. Set cursor, or drop {key}."
+            )
+    if spec.window_delete and spec.load != "window":
+        raise ValueError(
+            f"table_config for '{table}': window_delete: {spec.window_delete} "
+            f"does nothing without load: window. Set load: window or drop it."
+        )
+
+
+def _disposition_name(value: Any) -> Optional[str]:
+    """The disposition name from dlt's shorthand string or its dict form."""
+    if isinstance(value, dict):
+        value = value.get("disposition")
+    return value if isinstance(value, str) else None
+
+
+def build_incremental_settings(
+    table_config: Dict[str, "TableSpec"],
+    hints: Optional[Dict[str, Any]] = None,
+    write_disposition: Any = None,
+) -> Dict[str, "TableSpec"]:
+    """The tables that carry a cap, a look-back or a window, for the run-time half.
+
+    Empty for a pipeline that sets none of them, which leaves the run untouched.
+    ``hints`` (the merged per-table hints) and the pipeline-level
+    ``write_disposition`` give a table's effective disposition; ``cursor_cap`` on
+    a table that appends without a window is refused, because the cap re-reads
+    the rows at the clamped value and a plain append would duplicate them.
+    """
+    settings = {
+        table: spec for table, spec in table_config.items()
+        if spec.cursor and (
+            spec.lookback_days or spec.cursor_cap == "now" or spec.load == "window"
+        )
+    }
+    for table, spec in settings.items():
+        if spec.cursor_cap != "now" or spec.load == "window":
+            continue
+        effective = (
+            _disposition_name((hints or {}).get(table, {}).get("write_disposition"))
+            or _disposition_name(write_disposition)
+            or "append"
+        )
+        if effective == "append":
+            raise ValueError(
+                f"table_config for '{table}': cursor_cap re-reads the rows at the "
+                f"clamped value, and this table appends, so they would be loaded twice. "
+                f"Either merge (write_disposition: merge with a primary_key) or set "
+                f"load: window."
+            )
+    return settings
 
 
 def heal_exclusions(
@@ -141,6 +244,7 @@ def build_table_hints(
     hints: Dict[str, Any] = {t: dict(h) for t, h in (explicit_hints or {}).items()}
 
     for table, spec in table_config.items():
+        _refuse_incremental_settings(table, spec)
         if spec.history and spec.cursor:
             raise ValueError(
                 f"table_config for '{table}' declares both history: {spec.history} "
@@ -167,6 +271,17 @@ def build_table_hints(
             if spec.initial_value is not None:
                 incremental["initial_value"] = spec.initial_value
             generated["incremental"] = incremental
+            if spec.load == "window":
+                # Append. The incremental's own dedup is switched off at run
+                # time, once the table is reflected (``window_adapter``).
+                generated["write_disposition"] = "append"
+                # A table-level key is copied onto the incremental and turns its
+                # dedup on, so the key is kept as column hints only (the
+                # destination schema keeps it, e.g. for ClickHouse's PRIMARY KEY).
+                key = generated.pop("primary_key")
+                names = [key] if isinstance(key, str) else list(key or [])
+                if names:
+                    generated["columns"] = {n: {"name": n, "primary_key": True} for n in names}
         hints[table] = {**generated, **hints.get(table, {})}
 
     return hints
@@ -220,6 +335,13 @@ class DltAssetGroupConfig(BaseModel):
     )
     hints: Dict[str, Any] = PydanticField(
         default_factory=dict, description="Source table hints (e.g., incremental cursors, primary keys)."
+    )
+    incremental_settings: Dict[str, TableSpec] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Tables with a cursor cap, look-back or window (``build_incremental_settings``). "
+            "Applied at run time; empty leaves the run exactly as it was."
+        ),
     )
     select_columns: Dict[str, List[str]] = PydanticField(
         default_factory=dict, description="Map of table names to columns to retain."
