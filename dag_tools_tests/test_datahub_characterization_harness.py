@@ -217,6 +217,16 @@ def test_file_sink_document_keeps_the_source_and_writes_to_a_file(tmp_path):
     assert f["source"] == doc["source"]
     assert f["sink"] == {"type": "file", "config": {"filename": str(tmp_path / "out.json")}}
     assert f["run_id"] == "r1-file" and doc["sink"]["type"] == "datahub-rest"
+    assert "datahub_api" not in f
+
+
+def test_file_sink_document_can_name_a_loopback_graph(tmp_path):
+    doc = h.recipe_document("dbt", {"target_platform": "clickhouse"}, "http://127.0.0.1:8080", "r1", "p")
+    f = h.file_sink_document(doc, tmp_path / "out.json", graph_server="http://127.0.0.1:8080")
+    assert f["datahub_api"] == {"server": "http://127.0.0.1:8080"}
+    assert f["sink"]["type"] == "file" and "datahub_api" not in doc
+    with pytest.raises(h.HarnessError, match="not a loopback address"):
+        h.file_sink_document(doc, tmp_path / "out.json", graph_server="http://datahub.example:8080")
 
 
 def test_emitted_dataset_urns_counts_entities_not_upstreams(tmp_path):

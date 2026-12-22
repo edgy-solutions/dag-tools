@@ -261,6 +261,10 @@ RUNTIME_BASE: Dict[str, Callable[[Path], Dict[str, Any]]] = {"dbt": _dbt_artifac
 # Entities whose emitted references are recorded. Superset datasets too: the upstream a
 # Superset dataset names may not be in the catalog, and then no edge shows.
 REFERENCE_TYPES = {"superset": ("chart", "dashboard", "dataset")}
+# Recipe source types that read the catalog while they run, so their file-sink pass is
+# given the same DataHub as a graph. dbt does: its default write semantics is PATCH, and
+# dag-tools' own dbt ingest sets none, so the default is what is characterized.
+NEEDS_GRAPH = {"dbt"}
 
 
 def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
@@ -405,7 +409,8 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
                                           pipeline_name=f"char-{source_type}")
             # First to a file: exactly which dataset URNs this row emits.
             sink = work / f"{run_id}.sink.json"
-            to_file = harness.write_recipe(work / f"{run_id}.file.json", harness.file_sink_document(doc, sink))
+            to_file = harness.write_recipe(work / f"{run_id}.file.json", harness.file_sink_document(
+                doc, sink, graph_server=GMS if source_type in NEEDS_GRAPH else None))
             harness.run_cli(harness.ingest_command(cli, to_file), env, log)
             emitted = harness.emitted_dataset_urns(sink)
             references = harness.emitted_references(sink, REFERENCE_TYPES.get(JOB, ("chart", "dashboard")))
