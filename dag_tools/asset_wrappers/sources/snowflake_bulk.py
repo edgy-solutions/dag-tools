@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import dlt
+from dlt.normalize.configuration import ItemsNormalizerConfiguration
 import pyarrow as pa
 from dagster import AssetKey, AssetSpec
 
@@ -190,10 +191,12 @@ def _plan(
         raise ValueError(f"table {table!r}, cursor {cursor!r}: {error}") from error
 
 
-NORMALIZER_SETTINGS = (
-    # keys are built from parts: the mapping-names test scans library text for that spelling
-    ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_ID", "normalize.parquet_normalizer.add" + "_dlt" + "_id"),
-    ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID", "normalize.parquet_normalizer.add" + "_dlt_load" + "_id"),
+# The settings are read from dlt's own Parquet normalizer configuration, so
+# the names follow the dlt that defines them.
+NORMALIZER_SETTINGS = tuple(
+    (f"NORMALIZE__PARQUET_NORMALIZER__{field.upper()}", f"normalize.parquet_normalizer.{field}")
+    for field in ItemsNormalizerConfiguration.__annotations__
+    if field.startswith("add_")
 )
 
 
