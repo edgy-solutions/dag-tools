@@ -143,6 +143,30 @@ class TableSpec(BaseModel):
             "older server rather than replaced by a mutation."
         ),
     )
+    transport: Optional[Literal["arrow", "unload"]] = PydanticField(
+        default=None,
+        description=(
+            "``snowflake_bulk`` sources only: how a table is read. ``arrow`` (the default) "
+            "streams Arrow batches from the cursor; ``unload`` is not built yet and is "
+            "refused. Refused on every other source kind."
+        ),
+    )
+    window_days: Optional[int] = PydanticField(
+        default=None,
+        ge=1,
+        description=(
+            "``snowflake_bulk`` sources only: the size, in days, of each read. Needs a "
+            "date or datetime ``cursor``. Unset reads from the start in one open window."
+        ),
+    )
+    horizon_days: Optional[int] = PydanticField(
+        default=None,
+        ge=0,
+        description=(
+            "``snowflake_bulk`` sources only, with ``window_days``: rows past today plus "
+            "this many days are read in one final open-ended window instead of many empty ones."
+        ),
+    )
 
 
 def _refuse_incremental_settings(table: str, spec: "TableSpec") -> None:
@@ -223,6 +247,22 @@ def heal_exclusions(
             f"or add the pipeline's `heal:` block."
         )
     return off
+
+
+BULK_KEYS = ("transport", "window_days", "horizon_days")
+
+
+def refuse_bulk_keys(pipeline_key: str, table_config: Dict[str, TableSpec], kind: Any) -> None:
+    """Refuse the ``snowflake_bulk`` table keys on a source kind that does not read them."""
+    if getattr(kind, "accepts_bulk_keys", False):
+        return
+    for table, spec in table_config.items():
+        for key in BULK_KEYS:
+            if getattr(spec, key) is not None:
+                raise ValueError(
+                    f"pipeline '{pipeline_key}': table_config for '{table}' sets {key}, which only "
+                    f"a snowflake_bulk source reads; an ignored field is a trap. Remove it."
+                )
 
 
 def build_table_hints(
@@ -341,6 +381,13 @@ class DltAssetGroupConfig(BaseModel):
         description=(
             "Tables with a cursor cap, look-back or window (``build_incremental_settings``). "
             "Applied at run time; empty leaves the run exactly as it was."
+        ),
+    )
+    table_specs: Dict[str, TableSpec] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Every table's ``table_config`` entry, for a source kind that reads more than the "
+            "hints carry (``snowflake_bulk``). Set from ``table_config``, not written in YAML."
         ),
     )
     select_columns: Dict[str, List[str]] = PydanticField(
