@@ -229,6 +229,12 @@ def test_file_sink_document_can_name_a_loopback_graph(tmp_path):
         h.file_sink_document(doc, tmp_path / "out.json", graph_server="http://datahub.example:8080")
 
 
+def test_hard_delete_command_names_a_file_and_never_prompts(tmp_path):
+    argv = h.hard_delete_command(Path("/v/bin/datahub"), tmp_path / "urns.txt")
+    assert argv[1:4] == ["delete", "by-filter", "--urn-file"]
+    assert "--hard" in argv and "-f" in argv and str(tmp_path / "urns.txt") in argv
+
+
 def test_emitted_dataset_urns_counts_entities_not_upstreams(tmp_path):
     a = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.stones,PROD)"
     b = "urn:li:dataset:(urn:li:dataPlatform:postgres,quarry.yard.Pebbles,PROD)"

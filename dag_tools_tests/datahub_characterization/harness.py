@@ -283,6 +283,11 @@ def rollback_command(cli: Path, run_id: str) -> List[str]:
     return [str(cli), "ingest", "rollback", "--run-id", run_id, "-f"]
 
 
+def hard_delete_command(cli: Path, urn_file: Path) -> List[str]:
+    """Remove the listed entities from the database: what is left after a rollback included."""
+    return [str(cli), "delete", "by-filter", "--urn-file", str(urn_file), "--hard", "-f"]
+
+
 def cli_env(server: str, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     require_loopback(server)
     env = dict(os.environ if base is None else base)

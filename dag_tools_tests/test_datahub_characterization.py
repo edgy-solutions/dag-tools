@@ -265,6 +265,12 @@ REFERENCE_TYPES = {"superset": ("chart", "dashboard", "dataset")}
 # given the same DataHub as a graph. dbt does: its default write semantics is PATCH, and
 # dag-tools' own dbt ingest sets none, so the default is what is characterized.
 NEEDS_GRAPH = {"dbt"}
+# Jobs whose rows must each start from the baseline again after the rollback is recorded.
+# A rollback soft-deletes the target-platform entities a dbt row created; the next row's
+# PATCH writes no status, so they stay hidden and the row never settles. The rows are
+# compared from the same baseline, so the recipe-only entities, and any the rollback left
+# behind, are hard-deleted between rows; anything dag-tools published is never touched.
+RESTORE_BETWEEN_ROWS = {"dbt"}
 
 
 def _publish_with_dag_tools(defs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
@@ -429,6 +435,12 @@ def _run_rows(work: Path, baseline: Dict[str, Any], base_records: Dict[str, Any]
             rolled, rolled_records, rolled_settled = _settled(absent=recipe_only)
             row["after_rollback"] = harness.delta(baseline, rolled, rolled_records, base_records)
             row["after_rollback"]["settled"] = rolled_settled
+            left = [u for u in row["after_rollback"].get("added_datasets", []) if u not in base_records]
+            restore = sorted({*recipe_only, *left})
+            if JOB in RESTORE_BETWEEN_ROWS and restore:
+                urn_file = work / f"{run_id}.restore.txt"
+                urn_file.write_text("\n".join(restore) + "\n", encoding="utf-8")
+                harness.run_cli(harness.hard_delete_command(cli, urn_file), env, log)
             row["settings"] = settings
             per_row[name] = row
         out[source_type] = per_row
