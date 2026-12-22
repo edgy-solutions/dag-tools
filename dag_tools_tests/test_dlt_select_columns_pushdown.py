@@ -339,3 +339,66 @@ def test_a_non_sql_kind_keeps_only_the_map(tmp_path, monkeypatch):
     )
     rows = list(source.resources["items"])
     assert rows and all(set(r) == {"name"} for r in rows)
+
+
+def test_pushdown_and_a_lookback_window_both_apply_to_one_table(tmp_path):
+    """Both callbacks reach ``sql_database``: the SELECT is narrowed and the look-back widens its bound.
+
+    ``select_columns`` passes a query adapter and ``lookback_days`` a table
+    adapter (#230); a regression in their wiring would drop one of them.
+    The disposition is set to merge explicitly, so the second run's read is
+    driven by the stored cursor less one day.
+    """
+    from dag_tools.asset_wrappers.dlt_assets_factory import (
+        TableSpec,
+        build_incremental_settings,
+        build_table_hints,
+    )
+
+    path = tmp_path / "dated.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, note TEXT, d DATE, qty INTEGER)")
+    conn.executemany(
+        "INSERT INTO items VALUES (?,?,?,?)",
+        [(1, "n1", "2024-05-01", 10), (2, "n2", "2024-05-02", 20), (3, "n3", "2024-05-03", 30)],
+    )
+    conn.commit()
+    conn.close()
+
+    specs = {"items": TableSpec(primary_key="id", cursor="d", lookback_days=1)}
+    hints = build_table_hints(specs, {})
+    config_kw = dict(
+        select_columns={"items": ["id", "d", "qty"]},
+        hints=hints,
+        incremental_settings=build_incremental_settings(specs, hints, "merge"),
+        pipeline_kwargs={"write_disposition": "merge"},
+    )
+    warehouse = _run(path, tmp_path, "both", **config_kw)
+
+    seen: list = []
+
+    def grab(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "items" in statement \
+                and "sqlite_master" not in statement:
+            seen.append((statement, parameters))
+
+    event.listen(Engine, "before_cursor_execute", grab)
+    try:
+        _run(path, tmp_path, "both", **config_kw)
+    finally:
+        event.remove(Engine, "before_cursor_execute", grab)
+
+    assert seen
+    for statement, parameters in seen:
+        assert _select_list(statement) == {"id", "d", "qty"}
+        # The stored cursor is 2024-05-03; one day of look-back reads from May 2.
+        assert "WHERE" in statement.upper()
+        assert [str(p) for p in parameters] == ["2024-05-02"]
+    con = duckdb.connect(str(warehouse), read_only=True)
+    try:
+        count = con.execute("SELECT count(*) FROM raw.items").fetchone()[0]
+        note = con.execute("SELECT count(note) FROM raw.items").fetchone()[0]
+    finally:
+        con.close()
+    assert count == 3
+    assert note == 0
