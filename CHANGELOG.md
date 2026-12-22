@@ -14,18 +14,82 @@ it back are named.
 
 ### Summary
 
-- **Signatures:** none changed. additive optional fields only. `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`). `DltAssetGroupConfig` also gains `incremental_settings` (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and `window_delete` (all default `None`).
+- **Signatures:** none changed; additive optional fields only. `DltAssetGroupConfig` gains `incremental_settings`
+  (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and `window_delete` (all default `None`).
+- **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
+  `build_incremental_settings`.
+- **Defaults:** none changed. Without the incremental keys a table loads as before.
+- **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
+  (see below).
+
+### Added: incremental settings on SQL tables
+
+Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
+
+- `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime). A date cursor needs a whole number of days and refuses a fraction (2.0 is accepted); a datetime cursor accepts a fraction. The window start and the cap are computed on instants, the same ones dlt's own lag and "now" give, including across a daylight-saving change for `ZoneInfo` and pendulum values.
+- `cursor_cap: now`: before the run, clamp the stored cursor to the time it was extracted (recorded as `extract_started_at` in the resource's state with the cursor), clearing its boundary hashes when it clamps. With no recorded time it clamps to the current time.
+- `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
+- `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server. From 24.5 (ClickHouse PR #62195) the delete waits according to `lightweight_deletes_sync`, so the run reads that setting too and fails before deleting or loading anything if it is 0 (1 waits for the current replica only); before 24.5 a lightweight delete always waits (before ClickHouse PR #62195, `InterpreterDeleteQuery.cpp` forces `mutations_sync = 2`), so nothing is read there.
+- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` on a table whose effective write disposition is append, without `load: window`, is refused (the cap re-reads rows at the clamped value, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
+
+Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
+
+## 0.26.0 — 2026-12-20
+
+Cut at `d120de6`, the merge of #247. It carries everything merged since `v0.25.3`: #229, #243, #246 and #247.
+
+**Who is affected:**
+
+- **dlt pipelines whose sources declare a platform, with `DatahubLineageComponent`** (#246). The lineage sensor now
+  publishes each dlt table's source as `<platform>,<db>.<schema>.<table>`, where it used to publish `dagster,<key>`, so
+  the source joins the dataset DataHub's own source recipe ingests. **What to do:** nothing to turn on. The `dagster`
+  entities already in a catalog stay there until removed. A mixed-case source table
+  (`DockShifts`) is published lower-cased, so it joins the recipe's dataset only with `convert_urns_to_lowercase: true`
+  in that recipe. URN names, env and platforms are otherwise unchanged.
+- **Pipelines that add a `heal:` block** (#229, opt-in). They repair a destination table dropped or emptied outside
+  dlt, and fail the run before loading when the check cannot be made. Pipelines without a `heal:` block are unchanged
+  and nothing is queried.
+- **`DatahubLineageComponent` users who want one environment in every URN** (#247, opt-in): set `env:` (for
+  example `env: PROD`). Unset, every URN is as before. With `env:` set, a source that the dlt translator declares in
+  `datahub.inputs` keeps the environment it was declared with (PROD), while the tables and jobs take the set one.
+- **Anyone auditing a DataHub catalog** (#243): new read-only commands `dagtools datahub audit-urns` and
+  `compare-urns`. Supported from DataHub 1.1.
+
+**Not verified by anyone:**
+
+- `heal:` against a real ClickHouse server: the existence check, the emptiness probe and the drop ran on DuckDB only.
+- `heal:` through `RestateDltSyncComponent`: #229 passes the pipeline's heal exclusions (`heal_excluded`) into the
+  Restate dlt sync's `DltAssetGroupConfig`. That path was not run against a live Restate.
+- The declared-upstreams fix against a production catalog. It was verified in CI only: the characterization jobs
+  (#244, not in this release) published the declared Postgres and SQL Server source URNs on the oldest and current
+  DataHub server, and those URNs joined the recipes' datasets.
+
+### Summary
+
+- **Signatures:** none removed or narrowed; additive optional parameters and fields only. `asset_keys_to_dataset_urn_converter` gains an optional keyword `env` (default `None`). `DltAssetGroupConfig` gains `heal` (default `None`) and `heal_excluded` (default an empty list; the tables with `table_config.<table>.heal: false`), and `TableSpec` gains `heal` (default `None`).
 - **Exports:** none removed. Added: the package `dag_tools.datahub_audit` and the command group `dagtools datahub`
-  (`audit-urns`, `compare-urns`); `dlt_assets_factory` gains the module-level function `build_incremental_settings`;
-  nothing existing changed.
-- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried. Without the incremental keys a table loads as before.
+  (`audit-urns`, `compare-urns`); nothing existing changed.
+- **Defaults:** none changed. Without a `heal:` block nothing is checked and the destination is not queried. Without `env:` every DataHub URN is as before.
 - **New optional keys:** `heal:` on a `DltPipelineComponent` pipeline, with `missing_tables` and `empty_tables`
   (both default false), and `table_config.<table>.heal` (`TableSpec.heal`, default `None`, follows the pipeline).
-  On SQL tables: `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete` (see below).
+  `env:` on `DatahubLineageComponent` (default unset).
 - **Who is affected:** pipelines WITH a `heal:` block fail the run, before loading anything, when the table check
   cannot be made (state restore, existence check or emptiness probe fails, or the destination has no SQL client).
   The error names the pipeline, the resources and the check, and says how to turn healing off. Pipelines without a
   `heal:` block are unchanged and nothing is queried.
+
+### Fixed
+
+- **DataHub lineage: upstreams declared on an asset's definition are now published.** The lineage sensor read
+  `datahub.inputs` only from a materialization's metadata, but the dlt translator declares each source there on the
+  asset's definition (with the source's real platform, through `get_datahub_metadata`). So a dlt table's source was
+  published only as a `dagster`-platform dataset and never met the source recipe's dataset. The sensor now also reads
+  the definition's `datahub.inputs`, and a parent whose physical URN is declared (on the definition or the
+  materialization) gets no `dagster`-platform URN beside it. A parent with no declared URN keeps the `dagster`
+  fallback, as before. Nothing else in publication changed: URN names, env and platforms are as before.
+  **Signatures, exports, defaults:** none changed. **Who is affected:** dlt pipelines with a source platform now
+  publish `<platform>,<db>.<schema>.<table>` as the table's upstream in place of `dagster,<key>`; the `dagster`
+  entities already in a catalog stay there until removed. Regression: `test_datahub_declared_inputs.py`.
 
 ### Added
 
@@ -57,18 +121,17 @@ it back are named.
 - New command `dagtools datahub audit-urns` (read-only: GraphQL queries only) and new package `dag_tools.datahub_audit`. It reports datasets one platform names several ways and lineage edges that end at stubs. No signature, export or default of existing code changed; one new CLI command group and one new package.
 - `dagtools datahub compare-urns LEFT.json RIGHT.json --out FILE` compares two saved reports by logical table and by lineage edge; it connects to nothing. `audit-urns` is built for production use: output only to a new file (`--out`, required; `0o600` on POSIX), token only from `--token-env`, `--max-rps`, `--page-size` 1-500, a hard `--max-pages` limit (default 10000; reaching it is exit 2), server-side `--platform`/`--domain` scope, no telemetry, redirects refused, `http(s)://` addresses only. Lineage cut short at `--edge-count` (default 1000) exits 1, and the report lists what was skipped (`truncated_lineage`; counts `lineage_cut_short`, `upstream_edges_skipped`). Only dataset upstreams are lineage edges: a job a dataset's lineage lists as upstream is counted (`non_dataset_upstreams`), not read as a dataset. New workflow `datahub-servers.yml` (read-only permissions; nightly, and on changes to this package) runs the audit against the oldest and current DataHub server (`.github/datahub-servers.json`); supported from 1.1. No signature, export or default of existing code changed.
 
+### Added: a fixed environment for DataHub URNs (opt-in)
 
-### Added: incremental settings on SQL tables
-
-Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With none of them set, behaviour is unchanged and no default changed. No existing signature or export changed. Two additions: `DltAssetGroupConfig.incremental_settings` (new field, default empty) and `build_incremental_settings` in `dlt_assets_factory`.
-
-- `lookback_days`: re-read that many days before the stored cursor (dlt `lag`; days for a date, seconds for a datetime). A date cursor needs a whole number of days and refuses a fraction (2.0 is accepted); a datetime cursor accepts a fraction. The window start and the cap are computed on instants, the same ones dlt's own lag and "now" give, including across a daylight-saving change for `ZoneInfo` and pendulum values.
-- `cursor_cap: now`: before the run, clamp the stored cursor to the time it was extracted (recorded as `extract_started_at` in the resource's state with the cursor), clearing its boundary hashes when it clamps. With no recorded time it clamps to the current time.
-- `load: window`: append, then delete destination rows with cursor at or after the window start between normalize and load.
-- `window_delete: mutation | lightweight`: ClickHouse only. `lightweight` needs ClickHouse 23.3 or later (release notes: https://clickhouse.com/blog/clickhouse-release-23-03) and the run fails before deleting or loading anything on an older server. From 24.5 (ClickHouse PR #62195) the delete waits according to `lightweight_deletes_sync`, so the run reads that setting too and fails before deleting or loading anything if it is 0 (1 waits for the current replica only); before 24.5 a lightweight delete always waits (before ClickHouse PR #62195, `InterpreterDeleteQuery.cpp` forces `mutations_sync = 2`), so nothing is read there.
-- Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` on a table whose effective write disposition is append, without `load: window`, is refused (the cap re-reads rows at the clamped value, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
-
-Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
+- `DatahubLineageComponent` gains `env` (default unset). Set (for example `env: PROD`), every URN the lineage
+  sensor builds carries that environment: datasets named from asset keys, the plugin's dagster-platform datasets,
+  and jobs. The value is upper-cased and checked against DataHub's environment names when definitions load, so a
+  mistyped value fails then. URNs an asset declares in `datahub.inputs` are published as declared. Names are
+  built as before; only the environment changes.
+- **Signatures:** `asset_keys_to_dataset_urn_converter` gains an optional keyword `env` (default `None`, meaning
+  the environment comes from the key as before). **Exports:** none changed. **Defaults:** none changed; without
+  `env:` every URN is as before.
+- Tests: `dag_tools_tests/test_datahub_fixed_env.py`.
 
 ## 0.25.3 — 2026-12-17
 
