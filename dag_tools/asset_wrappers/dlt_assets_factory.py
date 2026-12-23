@@ -114,7 +114,8 @@ class TableSpec(BaseModel):
             "cursors only; checked against the reflected column at run time. "
             "A date cursor needs whole days; a datetime cursor accepts a "
             "fraction (it is counted in seconds). "
-            "Needs ``cursor``."
+            "Needs ``cursor``, and a table that merges or sets ``load: window``: "
+            "on a table that appends the re-read rows would be loaded twice."
         ),
     )
     cursor_cap: Optional[Literal["none", "now"]] = PydanticField(
@@ -122,7 +123,8 @@ class TableSpec(BaseModel):
         description=(
             "``now`` moves the stored cursor back to the current time before "
             "each run when it is ahead of it, so a future-dated row cannot hide "
-            "later rows. Needs ``cursor``. Unset or ``none`` changes nothing."
+            "later rows. Needs ``cursor``, and a table that merges or sets "
+            "``load: window``. Unset or ``none`` changes nothing."
         ),
     )
     load: Optional[Literal["window"]] = PydanticField(
@@ -183,9 +185,10 @@ def build_incremental_settings(
 
     Empty for a pipeline that sets none of them, which leaves the run untouched.
     ``hints`` (the merged per-table hints) and the pipeline-level
-    ``write_disposition`` give a table's effective disposition; ``cursor_cap`` on
-    a table that appends without a window is refused, because the cap re-reads
-    the rows at the clamped value and a plain append would duplicate them.
+    ``write_disposition`` give a table's effective disposition. ``cursor_cap`` or
+    ``lookback_days`` on a table that appends without a window is refused: the cap
+    re-reads the rows at the clamped value, the look-back re-reads the rows before
+    the stored cursor, and a plain append would load them twice.
     """
     settings = {
         table: spec for table, spec in table_config.items()
@@ -194,20 +197,24 @@ def build_incremental_settings(
         )
     }
     for table, spec in settings.items():
-        if spec.cursor_cap != "now" or spec.load == "window":
+        if spec.load == "window":
             continue
         effective = (
             _disposition_name((hints or {}).get(table, {}).get("write_disposition"))
             or _disposition_name(write_disposition)
             or "append"
         )
-        if effective == "append":
-            raise ValueError(
-                f"table_config for '{table}': cursor_cap re-reads the rows at the "
-                f"clamped value, and this table appends, so they would be loaded twice. "
-                f"Either merge (write_disposition: merge with a primary_key) or set "
-                f"load: window."
-            )
+        if effective != "append":
+            continue
+        if spec.cursor_cap == "now":
+            reread = "cursor_cap re-reads the rows at the clamped value"
+        else:
+            reread = "lookback_days re-reads the rows before the stored cursor"
+        raise ValueError(
+            f"table_config for '{table}': {reread}, and this table appends, so they "
+            f"would be loaded twice. Either merge (write_disposition: merge with a "
+            f"primary_key) or set load: window."
+        )
     return settings
 
 
