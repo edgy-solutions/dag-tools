@@ -35,6 +35,9 @@ from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
 
+# One endpoint for the seed, the dlt source and the s3 recipe: a host NAME (see rows.py).
+from dag_tools_tests.datahub_characterization.rows import S3_ENDPOINT
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("DAGTOOLS_E2E_DATAHUB_CHAR") != "1",
     reason="set DAGTOOLS_E2E_DATAHUB_CHAR=1 with a throwaway DataHub and the job's platforms on loopback",
@@ -152,7 +155,6 @@ def _mssql_project(root: Path) -> Path:
     return defs
 
 
-S3_ENDPOINT = "http://localhost:58333"  # a host NAME: dag-tools reads an endpoint's first label
 S3_BUCKET = "char-dock"
 
 
