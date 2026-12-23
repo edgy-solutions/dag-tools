@@ -93,6 +93,14 @@ CLICKHOUSE_DEST: Dict[str, Any] = {
 }
 
 
+def _lineage_component(defs: Path) -> None:
+    """The lineage component, as a deployment writes it."""
+    _component_yaml(defs / "c_lineage", "dag_tools.components.datahub_lineage.DatahubLineageComponent", {
+        "datahub_config": {"server": GMS},
+        "default_status": "RUNNING",
+    })
+
+
 def _dbt_and_lineage(root: Path, defs: Path, fixture: str, own_ingest: bool = True) -> Path:
     """The dbt project on ClickHouse (it publishes through its own `datahub ingest`,
     unless `own_ingest` is False: plain `dbt build`), then the lineage component, as a
@@ -104,10 +112,7 @@ def _dbt_and_lineage(root: Path, defs: Path, fixture: str, own_ingest: bool = Tr
         dbt_attributes["datahub_config"] = {"server": GMS}
     _component_yaml(defs / "b_dbt", "dag_tools.components.dbt_project.CustomDbtProjectComponent",
                     dbt_attributes)
-    _component_yaml(defs / "c_lineage", "dag_tools.components.datahub_lineage.DatahubLineageComponent", {
-        "datahub_config": {"server": GMS},
-        "default_status": "RUNNING",
-    })
+    _lineage_component(defs)
     env = dict(os.environ, DBT_PROFILES_DIR=str(dbt_dir))
     parsed = subprocess.run(
         ["dbt", "parse", "--project-dir", str(dbt_dir), "--profiles-dir", str(dbt_dir)],
@@ -235,8 +240,72 @@ def _dbt_project(root: Path) -> Path:
     return defs
 
 
+# The clickhouse job's assets, as a plain Python module in the defs folder: dagster loads
+# it as a PythonFileComponent, and because it holds one `Definitions` object, that object
+# (assets and the `char_sql` resource) is what the module contributes. Segments of the
+# second key are three, with mixed case, on purpose: the SQL IO manager writes it to
+# `char_wh.berth_Moorings`. `deps` gives lineage without a read through the IO manager.
+CLICKHOUSE_ASSETS = '''\
+import dagster as dg
+import pandas as pd
+
+from dag_tools.io_managers.sql import ConfigurableSQLIOManager, SQLConfig
+
+
+@dg.asset(key=["char_wh", "yard_tallies"], io_manager_key="char_sql")
+def yard_tallies() -> pd.DataFrame:
+    return pd.DataFrame({"tally_id": [1, 2, 3], "berth": ["north", "north", "east"], "crates": [12, 7, 30]})
+
+
+@dg.asset(key=["char_wh", "berth", "Moorings"], deps=[dg.AssetKey(["char_wh", "yard_tallies"])],
+          io_manager_key="char_sql")
+def berth_moorings() -> pd.DataFrame:
+    return pd.DataFrame({"berth": ["north", "east"], "lines": [4, 6]})
+
+
+defs = dg.Definitions(
+    assets=[yard_tallies, berth_moorings],
+    resources={
+        "char_sql": ConfigurableSQLIOManager(config=SQLConfig(
+            protocol="clickhousedb", host="127.0.0.1", port=58123, database="char_wh",
+            username="char", password="char", write_style="append",
+        )),
+    },
+)
+'''
+
+
+def _clickhouse_tables() -> None:
+    """Create the two tables dag-tools writes. `to_sql` with `replace` would issue a CREATE
+    TABLE without an ENGINE, which ClickHouse refuses; with `append` into a table that
+    exists it only inserts. The IO manager does not pass `index=False`, so pandas also
+    writes its `index` column."""
+    _clickhouse_sql("create database if not exists char_wh")
+    _clickhouse_sql("create table if not exists char_wh.yard_tallies "
+                    "(`index` Int64, tally_id Int64, berth String, crates Int64) "
+                    "engine = MergeTree order by tuple()")
+    _clickhouse_sql("create table if not exists char_wh.berth_Moorings "
+                    "(`index` Int64, berth String, lines Int64) engine = MergeTree order by tuple()")
+
+
+def _clickhouse_defs(root: Path) -> Path:
+    """The two assets, the SQL IO manager resource and the lineage component; no server
+    is contacted."""
+    defs = _new_defs(root)
+    (defs / "a_assets.py").write_text(CLICKHOUSE_ASSETS)
+    _lineage_component(defs)
+    return defs
+
+
+def _clickhouse_project(root: Path) -> Path:
+    """ClickHouse is the only server: dag-tools writes it through its SQL IO manager
+    (`clickhousedb`), the sensor publishes, and only the ClickHouse recipe runs."""
+    _clickhouse_tables()
+    return _clickhouse_defs(root)
+
+
 PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project,
-            "dbt": _dbt_project}
+            "dbt": _dbt_project, "clickhouse": _clickhouse_project}
 # What a job builds beside DataHub after dag-tools has published and the baseline is read.
 AFTER_BASELINE = {"superset": _superset_objects}
 

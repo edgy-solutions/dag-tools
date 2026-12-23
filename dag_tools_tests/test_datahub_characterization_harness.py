@@ -420,3 +420,24 @@ def test_urn_list_reads_datahub_inputs_in_any_wrapper():
     assert h.urn_list(dg.MetadataValue.text(a)) == [a]
     assert h.urn_list(None) == []
     assert h.urn_list({"x": a}) == []
+
+
+def test_clickhouse_project_defs_build_without_a_server(tmp_path, monkeypatch):
+    """The clickhouse job's defs: two assets on the SQL IO manager resource and the one
+    lineage sensor. Built from `_clickhouse_defs`, which contacts nothing."""
+    from dagster import AssetKey
+    from dagster.components import build_component_defs
+
+    from dag_tools.io_managers.sql import ConfigurableSQLIOManager
+    from dag_tools_tests.test_datahub_characterization import _clickhouse_defs
+
+    defs_dir = _clickhouse_defs(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    defs = build_component_defs(defs_dir)
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    assert AssetKey(["char_wh", "yard_tallies"]) in keys
+    assert AssetKey(["char_wh", "berth", "Moorings"]) in keys
+    resource = (defs.resources or {})["char_sql"]
+    assert isinstance(resource, ConfigurableSQLIOManager)
+    assert resource.config.protocol == "clickhousedb"
+    assert len(list(defs.sensors or [])) == 1

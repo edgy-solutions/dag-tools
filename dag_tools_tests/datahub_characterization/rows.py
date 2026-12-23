@@ -114,4 +114,8 @@ JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     "dbt": [
         ("dbt", DBT_BASE, DBT_ROWS),
     ],
+    # ClickHouse is the only server; dag-tools writes it through its SQL IO manager.
+    "clickhouse": [
+        ("clickhouse", CLICKHOUSE_BASE, COMMON_ROWS),
+    ],
 }
