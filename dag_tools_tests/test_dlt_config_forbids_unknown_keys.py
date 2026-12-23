@@ -78,7 +78,7 @@ def test_the_default_construction_still_works():
 COMPONENT_POPS = {
     "DltPipelineComponent": {
         "sources", "source_keys", "schedule", "table_config", "row_filters",
-        "query_callback", "hints",
+        "query_callback", "hints", "heal",
         "name",
     },
     "RestateDltSyncComponent": {
@@ -101,7 +101,7 @@ def test_every_component_only_key_is_popped_not_passed(component):
     """
     for key in COMPONENT_POPS[component]:
         if key in DltAssetGroupConfig.model_fields:
-            # `name` and `hints` are real fields: the component pops them to
+            # `name`, `hints` and `heal` are real fields: the component pops them to
             # supply its own value, not to hide them from the model.
             continue
         with pytest.raises(pydantic.ValidationError):

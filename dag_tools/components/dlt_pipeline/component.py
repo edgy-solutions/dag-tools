@@ -7,10 +7,14 @@ from dagster.components.resolved.model import Model
 
 from dagster_dlt import DagsterDltResource  # noqa: F401  (re-exported by consumers)
 from ..dlt_resource import dlt_resources
+from dag_tools.asset_wrappers.dlt_heal import HealSettings
 from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     DltAssetGroupConfig,
     TableSpec,
+    build_incremental_settings,
+    refuse_bulk_keys,
+    heal_exclusions,
     build_table_hints,
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
@@ -128,11 +132,14 @@ class DltPipelineComponent(Component, Resolvable, Model):
             raw_table_config = pipeline_attrs.pop("table_config", None) or {}
             raw_row_filters = pipeline_attrs.pop("row_filters", None) or {}
             callback_reference = pipeline_attrs.pop("query_callback", None)
+            raw_heal = pipeline_attrs.pop("heal", None)
+            heal = HealSettings.model_validate(raw_heal) if raw_heal is not None else None
 
             table_config: Dict[str, TableSpec] = {
                 name: TableSpec.model_validate(spec)
                 for name, spec in raw_table_config.items()
             }
+            refuse_bulk_keys(pipeline_key, table_config, kind)
             unknown_tables = sorted(set(table_config) - set(sources))
             if unknown_tables:
                 raise ValueError(
@@ -145,6 +152,12 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 pipeline_attrs["hints"] = build_table_hints(
                     table_config, pipeline_attrs.pop("hints", None) or {}
                 )
+                incremental_settings = build_incremental_settings(
+                    table_config, pipeline_attrs["hints"],
+                    (pipeline_attrs.get("pipeline_kwargs") or {}).get("write_disposition"),
+                )
+                if incremental_settings:
+                    pipeline_attrs["incremental_settings"] = incremental_settings
             query_callback = callback_for(
                 pipeline_key, raw_row_filters, sources,
                 builds_sql_query=(
@@ -157,11 +170,16 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 ),
                 reference=callback_reference,
                 kind_label=kind.sql_refusal_label,
+                kind_note=kind.sql_refusal_note,
             )
 
             name = pipeline_name(pipeline_key, pipeline_attrs)
             pipeline_attrs.pop("name", None)
-            pydantic_config = DltAssetGroupConfig(name=name, **pipeline_attrs)
+            pydantic_config = DltAssetGroupConfig(
+                name=name, heal=heal, table_specs=table_config,
+                heal_excluded=heal_exclusions(pipeline_key, table_config, heal),
+                **pipeline_attrs,
+            )
 
             assets = create_dlt_assets(
                 # Asset keys, when an upstream wrote the tables: that is the

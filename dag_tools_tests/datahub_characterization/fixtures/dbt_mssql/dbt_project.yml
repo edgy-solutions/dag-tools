@@ -1,0 +1,10 @@
+name: char_yard
+version: "1.0.0"
+config-version: 2
+profile: char_yard
+model-paths: ["models"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+models:
+  char_yard:
+    +materialized: table

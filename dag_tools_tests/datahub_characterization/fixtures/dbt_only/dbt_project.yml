@@ -1,0 +1,14 @@
+name: char_dock
+version: "1.0.0"
+config-version: 2
+profile: char_dock
+model-paths: ["models"]
+seed-paths: ["seeds"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+# The profile's schema (database) char_dock holds the seeds and the source;
+# the models go to char_dock_marts (the project name is not added).
+models:
+  char_dock:
+    +materialized: table
+    +schema: marts

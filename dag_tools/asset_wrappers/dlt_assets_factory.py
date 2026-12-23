@@ -13,7 +13,7 @@ from dlt.destinations.impl.clickhouse.configuration import ClickHouseCredentials
 from dlt.destinations.impl.databricks.configuration import DatabricksCredentials
 from dlt.destinations.impl.snowflake.configuration import SnowflakeCredentials
 from dlt.sources.credentials import ConnectionStringCredentials
-from pydantic import ConfigDict, Field as PydanticField, BaseModel
+from pydantic import ConfigDict, Field as PydanticField, BaseModel, model_validator
 
 from dagster import (
     AssetKey,
@@ -26,6 +26,7 @@ from dagster import (
     define_asset_job,
 )
 from dagster_dlt.translator import DagsterDltTranslator, DltResourceTranslatorData
+from dag_tools.asset_wrappers.dlt_heal import HealSettings
 from dag_tools.components.datahub_lineage import get_datahub_metadata
 
 
@@ -86,6 +87,15 @@ class TableSpec(BaseModel):
             "wants anyway."
         ),
     )
+    heal: Optional[bool] = PydanticField(
+        default=None,
+        description=(
+            "Per-table opt-out from the pipeline's `heal:` block. `false` leaves this table's "
+            "resource out of the destination check and out of any drop. Unset follows the "
+            "pipeline block. `false` on a pipeline with no `heal:` block is refused at load, "
+            "because it would do nothing."
+        ),
+    )
     history: Optional[Literal["scd2"]] = PydanticField(
         default=None,
         description=(
@@ -96,6 +106,170 @@ class TableSpec(BaseModel):
             "today's behaviour exactly."
         ),
     )
+    lookback_days: Optional[float] = PydanticField(
+        default=None,
+        gt=0,
+        description=(
+            "Re-read this many days before the stored cursor. Date and datetime "
+            "cursors only; checked against the reflected column at run time. "
+            "A date cursor needs whole days; a datetime cursor accepts a "
+            "fraction (it is counted in seconds). "
+            "Needs ``cursor``, and a table that merges or sets ``load: window``: "
+            "on a table that appends the re-read rows would be loaded twice."
+        ),
+    )
+    cursor_cap: Optional[Literal["none", "now"]] = PydanticField(
+        default=None,
+        description=(
+            "``now`` moves the stored cursor back to the current time before "
+            "each run when it is ahead of it, so a future-dated row cannot hide "
+            "later rows. Needs ``cursor``, and a table that merges or sets "
+            "``load: window``. Unset or ``none`` changes nothing."
+        ),
+    )
+    load: Optional[Literal["window"]] = PydanticField(
+        default=None,
+        description=(
+            "``window`` appends, and deletes the destination rows at or after "
+            "the window start (stored cursor minus ``lookback_days``) between "
+            "normalize and load. Needs ``cursor``; not with ``history``. Unset "
+            "keeps today's write disposition."
+        ),
+    )
+    window_delete: Optional[Literal["mutation", "lightweight"]] = PydanticField(
+        default=None,
+        description=(
+            "ClickHouse only, with ``load: window``: how the window is deleted. "
+            "``mutation`` (the default there) works on older servers; "
+            "``lightweight`` needs ClickHouse 23.3 or newer and is refused on an "
+            "older server rather than replaced by a mutation."
+        ),
+    )
+    transport: Optional[Literal["arrow", "unload"]] = PydanticField(
+        default=None,
+        description=(
+            "``snowflake_bulk`` sources only: how a table is read. ``arrow`` (the default) "
+            "streams Arrow batches from the cursor; ``unload`` has the warehouse write each "
+            "window as Parquet to a temporary stage and hands the files to dlt. Refused on every other source kind."
+        ),
+    )
+    window_days: Optional[int] = PydanticField(
+        default=None,
+        ge=1,
+        description=(
+            "``snowflake_bulk`` sources only: the size, in days, of each read. Needs a "
+            "date or datetime ``cursor``. Unset reads from the start in one open window."
+        ),
+    )
+    horizon_days: Optional[int] = PydanticField(
+        default=None,
+        ge=0,
+        description=(
+            "``snowflake_bulk`` sources only, with ``window_days``: rows past today plus "
+            "this many days are read in one final open-ended window instead of many empty ones."
+        ),
+    )
+
+
+def _refuse_incremental_settings(table: str, spec: "TableSpec") -> None:
+    """The load-time refusals for the incremental settings; each names table and key."""
+    if spec.load == "window" and spec.history:
+        raise ValueError(
+            f"table_config for '{table}': load: window cannot be combined with "
+            f"history: {spec.history}. A window deletes rows by cursor, and history "
+            f"keeps every version."
+        )
+    for key in ("lookback_days", "cursor_cap", "load"):
+        value = getattr(spec, key)
+        if value not in (None, "none") and not spec.cursor:
+            raise ValueError(
+                f"table_config for '{table}': {key} needs a cursor, because it "
+                f"acts on the stored cursor value. Set cursor, or drop {key}."
+            )
+    if spec.window_delete and spec.load != "window":
+        raise ValueError(
+            f"table_config for '{table}': window_delete: {spec.window_delete} "
+            f"does nothing without load: window. Set load: window or drop it."
+        )
+
+
+def _disposition_name(value: Any) -> Optional[str]:
+    """The disposition name from dlt's shorthand string or its dict form."""
+    if isinstance(value, dict):
+        value = value.get("disposition")
+    return value if isinstance(value, str) else None
+
+
+def build_incremental_settings(
+    table_config: Dict[str, "TableSpec"],
+    hints: Optional[Dict[str, Any]] = None,
+    write_disposition: Any = None,
+) -> Dict[str, "TableSpec"]:
+    """The tables that carry a cap, a look-back or a window, for the run-time half.
+
+    Empty for a pipeline that sets none of them, which leaves the run untouched.
+    ``hints`` (the merged per-table hints) and the pipeline-level
+    ``write_disposition`` give a table's effective disposition. ``cursor_cap`` or
+    ``lookback_days`` on a table that appends without a window is refused: the cap
+    re-reads the rows at the clamped value, the look-back re-reads the rows before
+    the stored cursor, and a plain append would load them twice.
+    """
+    settings = {
+        table: spec for table, spec in table_config.items()
+        if spec.cursor and (
+            spec.lookback_days or spec.cursor_cap == "now" or spec.load == "window"
+        )
+    }
+    for table, spec in settings.items():
+        if spec.load == "window":
+            continue
+        effective = (
+            _disposition_name((hints or {}).get(table, {}).get("write_disposition"))
+            or _disposition_name(write_disposition)
+            or "append"
+        )
+        if effective != "append":
+            continue
+        if spec.cursor_cap == "now":
+            reread = "cursor_cap re-reads the rows at the clamped value"
+        else:
+            reread = "lookback_days re-reads the rows before the stored cursor"
+        raise ValueError(
+            f"table_config for '{table}': {reread}, and this table appends, so they "
+            f"would be loaded twice. Either merge (write_disposition: merge with a "
+            f"primary_key) or set load: window."
+        )
+    return settings
+
+
+def heal_exclusions(
+    pipeline_key: str, table_config: Dict[str, TableSpec], heal: Any
+) -> List[str]:
+    """The tables opted out of healing, refusing an opt-out the pipeline has nothing to opt out of."""
+    off = sorted(t for t, spec in table_config.items() if spec.heal is False)
+    if off and heal is None:
+        raise ValueError(
+            f"pipeline '{pipeline_key}': table_config sets heal: false for {off}, but the "
+            f"pipeline has no `heal:` block, so the setting would do nothing. Remove it, "
+            f"or add the pipeline's `heal:` block."
+        )
+    return off
+
+
+BULK_KEYS = ("transport", "window_days", "horizon_days")
+
+
+def refuse_bulk_keys(pipeline_key: str, table_config: Dict[str, TableSpec], kind: Any) -> None:
+    """Refuse the ``snowflake_bulk`` table keys on a source kind that does not read them."""
+    if getattr(kind, "accepts_bulk_keys", False):
+        return
+    for table, spec in table_config.items():
+        for key in BULK_KEYS:
+            if getattr(spec, key) is not None:
+                raise ValueError(
+                    f"pipeline '{pipeline_key}': table_config for '{table}' sets {key}, which only "
+                    f"a snowflake_bulk source reads; an ignored field is a trap. Remove it."
+                )
 
 
 def build_table_hints(
@@ -117,6 +291,7 @@ def build_table_hints(
     hints: Dict[str, Any] = {t: dict(h) for t, h in (explicit_hints or {}).items()}
 
     for table, spec in table_config.items():
+        _refuse_incremental_settings(table, spec)
         if spec.history and spec.cursor:
             raise ValueError(
                 f"table_config for '{table}' declares both history: {spec.history} "
@@ -143,9 +318,81 @@ def build_table_hints(
             if spec.initial_value is not None:
                 incremental["initial_value"] = spec.initial_value
             generated["incremental"] = incremental
+            if spec.load == "window":
+                # Append. The incremental's own dedup is switched off at run
+                # time, once the table is reflected (``window_adapter``).
+                generated["write_disposition"] = "append"
+                # A table-level key is copied onto the incremental and turns its
+                # dedup on, so the key is kept as column hints only (the
+                # destination schema keeps it, e.g. for ClickHouse's PRIMARY KEY).
+                key = generated.pop("primary_key")
+                names = [key] if isinstance(key, str) else list(key or [])
+                if names:
+                    generated["columns"] = {n: {"name": n, "primary_key": True} for n in names}
         hints[table] = {**generated, **hints.get(table, {})}
 
     return hints
+
+
+def _names(value: Any) -> List[str]:
+    """A key given as a string or a list, as a list of names."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set)):
+        return [v for v in value if isinstance(v, str)]
+    return []
+
+
+def _cursor_column(hint: Mapping[str, Any]) -> Optional[str]:
+    """The top-level column of a table's incremental cursor, if it has one.
+
+    ``incremental`` is a dict or a ``dlt.sources.incremental``; its cursor path
+    may be dotted or a JSON path, whose first segment is the row's column.
+    """
+    inc = hint.get("incremental")
+    path = inc.get("cursor_path") if isinstance(inc, Mapping) else getattr(inc, "cursor_path", None)
+    if not isinstance(path, str) or not path:
+        return None
+    path = path[2:] if path.startswith("$.") else path.lstrip("$")
+    column = re.split(r"[.\[]", path, maxsplit=1)[0].strip("'\"")
+    return column or None
+
+
+def _refuse_select_columns_without_keys(
+    config: "DltAssetGroupConfig", *, lister_cursor_is_a_row_column: bool
+) -> None:
+    """Raise if a table's ``select_columns`` leaves out its key, merge key or cursor.
+
+    A ``modification_date`` cursor on a file source is read by the file lister,
+    not from the rows the column map sees, so it is only a column to keep when
+    ``lister_cursor_is_a_row_column`` is true (every other source kind).
+    """
+    problems: List[str] = []
+    for table, selected in config.select_columns.items():
+        if not selected:
+            continue
+        hint = config.hints.get(table) or {}
+        needed: Dict[str, str] = {}
+        for column in _names(hint.get("primary_key")):
+            needed.setdefault(column, "primary key")
+        for column in _names(hint.get("merge_key")):
+            needed.setdefault(column, "merge key")
+        cursor = _cursor_column(hint)
+        if cursor and (lister_cursor_is_a_row_column or cursor != "modification_date"):
+            needed.setdefault(cursor, "incremental cursor")
+        missing = [(c, role) for c, role in needed.items() if c not in selected]
+        if missing:
+            problems.append(
+                f"table '{table}': add {[c for c, _ in missing]} to its select_columns "
+                f"({', '.join(f'{c} is its {role}' for c, role in missing)})"
+            )
+    if problems:
+        raise ValueError(
+            f"pipeline '{config.name or '<unnamed>'}': select_columns leaves out "
+            f"columns the load needs. The column map runs before the incremental "
+            f"step and the merge, so without them the run fails or merges every "
+            f"row on a null key. " + "; ".join(problems) + "."
+        )
 
 
 class DltAssetGroupConfig(BaseModel):
@@ -197,6 +444,20 @@ class DltAssetGroupConfig(BaseModel):
     hints: Dict[str, Any] = PydanticField(
         default_factory=dict, description="Source table hints (e.g., incremental cursors, primary keys)."
     )
+    incremental_settings: Dict[str, TableSpec] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Tables with a cursor cap, look-back or window (``build_incremental_settings``). "
+            "Applied at run time; empty leaves the run exactly as it was."
+        ),
+    )
+    table_specs: Dict[str, TableSpec] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Every table's ``table_config`` entry, for a source kind that reads more than the "
+            "hints carry (``snowflake_bulk``). Set from ``table_config``, not written in YAML."
+        ),
+    )
     select_columns: Dict[str, List[str]] = PydanticField(
         default_factory=dict, description="Map of table names to columns to retain."
     )
@@ -224,6 +485,19 @@ class DltAssetGroupConfig(BaseModel):
             "        resources:\n"
             "          requests: {cpu: '2000m', memory: '8Gi'}\n"
             "          limits:   {cpu: '4000m', memory: '16Gi'}"
+        ),
+    )
+    heal_excluded: List[str] = PydanticField(
+        default_factory=list,
+        description="Tables whose `table_config.<table>.heal` is false: left out of healing. Set from `table_config`, not written in YAML.",
+    )
+    heal: Optional[HealSettings] = PydanticField(
+        default=None,
+        description=(
+            "Pipeline-level `heal:` block. With `missing_tables` a resource whose destination table "
+            "was dropped outside dlt is dropped the dlt way before the run and reloaded in full; "
+            "with `empty_tables` the same for an emptied table that holds a stored cursor. "
+            "Unset (the default) checks nothing and queries nothing."
         ),
     )
     ingest_runs: bool = PydanticField(
@@ -286,6 +560,26 @@ class DltAssetGroupConfig(BaseModel):
         description="Fallback memory request when k8s_resource_env_prefix is set but "
                     "<PREFIX>_MEM_REQUEST is unset in the environment.",
     )
+
+    @model_validator(mode="after")
+    def _select_columns_keep_the_keys(self) -> "DltAssetGroupConfig":
+        """Refuse a ``select_columns`` that drops a column the load depends on.
+
+        The column map runs after extraction and before the incremental step
+        and the merge, so a table whose list leaves out its primary key, merge
+        key or incremental cursor either fails at its first run (cursor) or
+        loads every row with a null key and merges them into duplicates. Every
+        component, the dev loader and the runners build this model from a
+        config that already carries ``table_config`` as hints, so this is the
+        one place all of them meet and the run never starts.
+
+        The model cannot see the source kind, so a ``modification_date``
+        cursor, which a file source's lister owns, is left to
+        :func:`dag_tools.asset_wrappers.dlt_assets_parsing._refuse_lister_cursor_outside_select_columns`, which every load
+        path calls once the kind is known.
+        """
+        _refuse_select_columns_without_keys(self, lister_cursor_is_a_row_column=False)
+        return self
 
     def effective_op_tags(self) -> Dict[str, Any]:
         """Op-tags actually applied to the generated ``@multi_asset``.
