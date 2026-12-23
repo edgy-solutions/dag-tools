@@ -328,6 +328,19 @@ def dlt_assets_with_io_managers(
     )
 
 
+
+def _has_cursor(resource: Any) -> bool:
+    """True when the resource carries a dlt incremental with a cursor column.
+
+    On a resource whose function takes an ``incremental`` argument, as the SQL
+    table resource does, ``resource.incremental`` is dlt's wrapper and the cursor
+    is on the incremental it wraps; on any other resource it is the incremental.
+    """
+    found = getattr(resource, "incremental", None)
+    inner = getattr(found, "incremental", found)
+    return bool(getattr(inner, "cursor_path", None))
+
+
 def _make_select_pushdown_adapter(
     config: DltAssetGroupConfig,
     inner: Optional[Callable],
@@ -505,14 +518,14 @@ def build_dlt_source(
     # The destination's naming rule, shared with every other source kind.
     apply_destination_naming(source, dest_driver, database, schema)
 
+    # A table that appends and has no cursor reads the whole source every run,
+    # so it is replaced and not appended twice. A primary key does not change
+    # that, because dlt's append does not deduplicate on it. A table with a
+    # cursor keeps its disposition and with it its stored cursor, because dlt
+    # resets the state of a replaced resource before it extracts.
     if base["creds"].drivername != "filesystem":
         for resource in source.resources.values():
-            resource_hints = resource.validator.resource_hints if resource.validator else {}
-            has_pk = bool(resource_hints.get("primary_key"))
-            is_inc = hasattr(resource, "incremental") and resource.incremental and getattr(resource.incremental, "cursor_path", None)
-            disp = resource_hints.get("write_disposition") or resource.write_disposition
-
-            if not has_pk and not is_inc and disp == "append":
+            if resource.write_disposition == "append" and not _has_cursor(resource):
                 resource.apply_hints(write_disposition="replace")
 
     return source
