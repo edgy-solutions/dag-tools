@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import dlt
+from dlt.common.utils import is_typeerror_due_to_wrong_call
 from dlt.extract.source import DltSource
 from dlt.pipeline.pipeline import Pipeline
 from dagster import (
@@ -27,6 +28,7 @@ from dagster_dlt.translator import DltResourceTranslatorData
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     CustomDagsterDltTranslator,
     DltAssetGroupConfig,
+    _refuse_select_columns_without_keys,
     apply_destination_naming,
     ENV_VARS,
     config_to_credentials,
@@ -327,6 +329,73 @@ def dlt_assets_with_io_managers(
     )
 
 
+
+def _has_cursor(resource: Any) -> bool:
+    """True when the resource carries a dlt incremental with a cursor column.
+
+    On a resource whose function takes an ``incremental`` argument, as the SQL
+    table resource does, ``resource.incremental`` is dlt's wrapper and the cursor
+    is on the incremental it wraps; on any other resource it is the incremental.
+    """
+    found = getattr(resource, "incremental", None)
+    inner = getattr(found, "incremental", found)
+    return bool(getattr(inner, "cursor_path", None))
+
+
+def _make_select_pushdown_adapter(
+    config: DltAssetGroupConfig,
+    inner: Optional[Callable],
+) -> Callable:
+    """A dlt ``query_adapter_callback`` that narrows the SELECT list.
+
+    The statement then names exactly the columns in ``select_columns``. The table is left whole, so the schema dlt builds from it is unchanged;
+    and the map applied after extraction stays, so the loaded rows are what
+    that map alone would give. Row filters may therefore still name a column
+    that is not selected, since a WHERE does not need it in the SELECT list.
+
+    ``inner`` (the row-filter / user query callback) runs on the narrowed
+    query, called as dlt calls a query callback: with four arguments, and
+    again with two when that raises a ``TypeError`` that names the callback's
+    own call. A name in ``select_columns`` that the table lacks is ignored, as
+    the map ignores it; if none of the selected names exist the query is left
+    whole.
+    """
+
+    def adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
+        selected = config.select_columns.get(table.name)
+        if selected:
+            columns = [c for c in table.columns if c.name in set(selected)]
+            if columns:
+                query = query.with_only_columns(*columns)
+        if inner is None:
+            return query
+        try:
+            return inner(query, table, incremental, engine)
+        except TypeError as error:
+            if not is_typeerror_due_to_wrong_call(error, inner):
+                raise
+            return inner(query, table)
+
+    return adapter
+
+
+def _refuse_lister_cursor_outside_select_columns(
+    units: List[Dict[str, Any]], config: DltAssetGroupConfig
+) -> None:
+    """Refuse, at load, a ``modification_date`` cursor the column map would strip.
+
+    The config's own check leaves that cursor alone because only a file source
+    reads it in the lister, outside the rows. Any unit that is not a file source
+    (the condition ``build_dlt_source`` uses) reads it from the rows like any
+    other cursor.
+    """
+    if any(
+        getattr(unit["base"].get("creds"), "drivername", None) != "filesystem"
+        for unit in units
+    ):
+        _refuse_select_columns_without_keys(config, lister_cursor_is_a_row_column=True)
+
+
 def build_dlt_source(
     base: Dict[str, Any],
     database: str,
@@ -399,6 +468,10 @@ def build_dlt_source(
         source = filesystem_source()
     else:
         func = sql_ct_database if "mssql" in base["creds"].drivername else sql_database
+        # Push select_columns down to the SELECT list; the map below still
+        # runs, so only the read narrows.
+        if config.select_columns:
+            query_callback = _make_select_pushdown_adapter(config, query_callback)
         extra_kwargs: Dict[str, Any] = {}
         if config.incremental_settings:
             refuse_window_delete_elsewhere(config.incremental_settings, dest_driver)
@@ -463,14 +536,14 @@ def build_dlt_source(
     # The destination's naming rule, shared with every other source kind.
     apply_destination_naming(source, dest_driver, database, schema)
 
+    # A table that appends and has no cursor reads the whole source every run,
+    # so it is replaced and not appended twice. A primary key does not change
+    # that, because dlt's append does not deduplicate on it. A table with a
+    # cursor keeps its disposition and with it its stored cursor, because dlt
+    # resets the state of a replaced resource before it extracts.
     if base["creds"].drivername != "filesystem":
         for resource in source.resources.values():
-            resource_hints = resource.validator.resource_hints if resource.validator else {}
-            has_pk = bool(resource_hints.get("primary_key"))
-            is_inc = hasattr(resource, "incremental") and resource.incremental and getattr(resource.incremental, "cursor_path", None)
-            disp = resource_hints.get("write_disposition") or resource.write_disposition
-
-            if not has_pk and not is_inc and disp == "append":
+            if resource.write_disposition == "append" and not _has_cursor(resource):
                 resource.apply_hints(write_disposition="replace")
 
     return source
@@ -855,6 +928,7 @@ def build_dlt_runnables(
         staging=staging, staging_config=staging_config,
         destination_override=destination_override,
     )
+    _refuse_lister_cursor_outside_select_columns(units, config)
     runnables = []
     for unit in units:
         unit.setdefault("kind", kind)
@@ -907,6 +981,7 @@ def create_dlt_assets(
         sources, source_config, dest_config, config,
         staging=staging, staging_config=staging_config,
     )
+    _refuse_lister_cursor_outside_select_columns(units, config)
     _assets: List[Union[AssetsDefinition, AssetSpec]] = list(specs)
 
     for unit in units:

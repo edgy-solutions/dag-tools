@@ -268,3 +268,34 @@ def test_the_dev_loader_carries_table_config_into_the_runnable(tmp_path, monkeyp
     assert set(runnable.config.incremental_settings) == {"widgets"}
     runnable.run()
     rec.assert_wired(["widgets"])
+
+
+def _chain_text(error: BaseException) -> str:
+    text, seen = "", error
+    while seen is not None:
+        text += str(seen)
+        seen = seen.__cause__ or seen.__context__
+    return text
+
+
+@pytest.mark.parametrize("pipeline_kwargs", [{}, {"write_disposition": "append"}], ids=["default", "append"])
+def test_a_look_back_on_an_appending_table_is_refused_when_the_yaml_loads(tmp_path, monkeypatch, pipeline_kwargs):
+    with pytest.raises(Exception) as error:
+        load_component(tmp_path, monkeypatch, pipelines={"p": {
+            "name": "alpha", "dest_schema": "raw", "sources": ["widgets"],
+            "pipeline_kwargs": pipeline_kwargs,
+            "table_config": {"widgets": {"primary_key": "id", "cursor": "id", "lookback_days": 1}},
+        }})
+    text = _chain_text(error.value)
+    assert "'widgets'" in text and "lookback_days" in text and "load: window" in text
+
+
+@pytest.mark.parametrize("pipeline_kwargs,load", [({"write_disposition": "merge"}, None), ({}, "window")],
+                         ids=["merge", "window"])
+def test_a_look_back_loads_from_yaml_with_a_merge_or_a_window(tmp_path, monkeypatch, pipeline_kwargs, load):
+    spec = {"primary_key": "id", "cursor": "id", "lookback_days": 1, **({"load": load} if load else {})}
+    defs = load_component(tmp_path, monkeypatch, pipelines={"p": {
+        "name": "alpha", "dest_schema": "raw", "sources": ["widgets"],
+        "pipeline_kwargs": pipeline_kwargs, "table_config": {"widgets": spec},
+    }})
+    assert list(defs.assets)
