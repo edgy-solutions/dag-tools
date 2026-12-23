@@ -58,6 +58,14 @@ class SourceKind:
     #: Whether the pipeline key ``include_blobs`` means something to this kind.
     accepts_include_blobs: bool = False
 
+    #: Whether the table keys ``transport``, ``window_days`` and ``horizon_days`` mean
+    #: something to this kind.
+    accepts_bulk_keys: bool = False
+
+    #: Said in the refusal of ``row_filters`` / ``query_callback``, in place of "it builds no
+    #: SQL query to filter", for a kind that builds SQL it does not let a filter reach.
+    sql_refusal_note: Optional[str] = None
+
     def validate(self, source_config: Dict[str, Any]) -> None:
         """Called at load, before units are prepared. Raise to fail the load."""
 

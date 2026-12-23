@@ -33,7 +33,7 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/restate.md — durable state machines, double-writes, worker deployment (§3, §4).
 - docs/agents/otel-api-sync.md — the engine, the component, sessions and concurrency (§4a).
 - docs/agents/schedules.md — ScheduleComponent, cross-pipeline schedules, missing keys, exclusions (§4x).
-- docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p).
+- docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p), the snowflake_bulk kind.
 - docs/agents/airbyte.md — AirbyteComponent, keys, credentials, recorded state (§4t).
 - docs/agents/connections.md — ConnectionsComponent, settings shapes, env references (§4v).
 - docs/agents/databricks.md — DatabricksTaskComponent, the Pipes transport (§4u).

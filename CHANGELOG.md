@@ -15,13 +15,20 @@ it back are named.
 ### Summary
 
 - **Signatures:** none changed; additive optional fields only. `DltAssetGroupConfig` gains `incremental_settings`
-  (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and `window_delete` (all default `None`).
+  (default empty) and `table_specs` (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and
+  `window_delete`, then `transport`, `window_days` and `horizon_days` (all default `None`). `callback_for` gains the
+  keyword `kind_note` (default `None`). `SourceKind` gains the class attributes `accepts_bulk_keys` (default `False`)
+  and `sql_refusal_note` (default `None`).
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
-  `build_incremental_settings`.
+  `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
+  `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
+  and exports no new name.
 - **Defaults:** one behaviour changed: a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
-  (see below).
+  (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
+  refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
+  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 
@@ -46,6 +53,20 @@ Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With
 - Refused at load, naming table and key: any of the first three without `cursor`; `load: window` with `history: scd2`; `window_delete` without `load: window` or on another destination. `lookback_days` on a cursor that is not a date or datetime fails the run naming table and column. `cursor_cap` or `lookback_days` on a table whose effective write disposition (its hint, else the pipeline's, else append) is append, without `load: window`, is refused (the cap re-reads rows at the clamped value and the look-back the rows before the stored cursor, so an append would duplicate them); merge or `load: window` is accepted. `build_incremental_settings` gained two optional parameters, `hints` and `write_disposition`, for that check; existing calls are unchanged.
 
 Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
+
+### Added: the `snowflake_bulk` source kind
+
+A dlt source kind, `source_config.type: snowflake_bulk`, that reads whole Snowflake tables in cursor windows (the plain
+`snowflake` type still means the SQL kind). It sets one of two transports per table with `table_config.<table>.transport`:
+`arrow` (default) casts the connector's Arrow batches to one planned schema and yields them; `unload` has the warehouse
+write each window as Parquet to a temporary stage, fetches the files, checks each footer against the plan and hands the
+file to dlt unread, in the destination table's column order (needed where Parquet is loaded by position). `window_days`
+and `horizon_days` size the windows. The cursor is kept in dlt's incremental state layout, so `lookback_days`,
+`cursor_cap` and `load: window` act on it. Refused, naming pipeline, table and key: `row_filters`, `query_callback`,
+`include_blobs`, `table_prefix`, `ingest_runs`, `initial_value`, `unload` with a normalizer that adds `_dlt_` columns,
+and an `unload` type that conflicts with the stored one. Not verified by anyone against a real Snowflake account.
+Opt-in `scripts/benchmark_snowflake_bulk.py` times the two transports. Signatures, exports and defaults: nothing
+existing changes; every addition is listed in the Summary above.
 
 ### Added
 
