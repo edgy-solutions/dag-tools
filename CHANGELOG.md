@@ -48,7 +48,9 @@ Not verified by anyone against a real server: the window delete in both styles o
   counts by its top-level column). Before, a cursor left out failed at the first run with
   `IncrementalCursorPathMissing`, and a merge key left out loaded every row with a null key, so the table collapsed
   to one row and each later run added a duplicate. Who is affected: pipelines whose `select_columns` omits one of
-  those columns; they fail at load until the columns are added. Pipelines with a complete `select_columns`, and tables without one, load exactly as before.
+  those columns; they fail at load until the columns are added. That includes an append or replace table whose
+  primary key is named but not selected, which loaded before. The refusal is raised while the definitions load, so
+  the whole code location fails to load, not only that pipeline. Pipelines with a complete `select_columns`, and tables without one, load exactly as before.
   Tables that already hold such duplicate rows are not cleaned: a full reload repairs them, through the healing
   `missing_tables` path or by dropping the table by hand. The check runs once, where the pipeline settings are built,
   so the component, the Restate sync components, the dev loader and `dagtools dlt run` all meet it, for every source
