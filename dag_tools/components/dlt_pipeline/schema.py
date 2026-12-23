@@ -1,6 +1,8 @@
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
+from dag_tools.asset_wrappers.dlt_heal import HealSettings
+
 
 class DltPipelineScheduleSchema(BaseModel):
     """A pipeline's ``schedule:`` block. Created STOPPED unless ``enabled``."""
@@ -23,6 +25,7 @@ class DltPipelineGroupSchema(BaseModel):
     limit: int = Field(default=0)
     add_timestamp: bool = Field(default=False)
     schedule: Optional[DltPipelineScheduleSchema] = None
+    heal: Optional[HealSettings] = None
     table_prefix: Optional[str] = Field(
         default=None,
         description="Prefix for raw table names. Read only by a source kind that declares it; a legacy kind refuses it.",

@@ -1,0 +1,100 @@
+name: DataHub servers
+
+# `dagtools datahub audit-urns` reads a catalog with GraphQL fields that must
+# exist on the oldest supported server (supported from 1.1) and on the current
+# one; .github/datahub-servers.json names them. A throwaway DataHub (GMS and its storage, no
+# frontend, ports on loopback) is started for each. Never a shared one: the
+# test refuses a non-loopback address before connecting.
+#
+# Its own workflow, not a job in test.yml, so the ten-minute start-up runs
+# nightly and on changes to the code it tests, not on every push.
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - "dag_tools/datahub_audit/**"
+      - "dag_tools_tests/test_datahub_audit_urns*.py"
+      - "dag_tools_tests/datahub_server/**"
+      - ".github/datahub-servers.json"
+      - ".github/workflows/datahub-servers.yml"
+      - ".github/actions/datahub-quickstart/**"
+      - "pyproject.toml"
+      - "uv.lock"
+  push:
+    branches: [master, main]
+    paths:
+      - "dag_tools/datahub_audit/**"
+      - "dag_tools_tests/test_datahub_audit_urns*.py"
+      - "dag_tools_tests/datahub_server/**"
+      - ".github/datahub-servers.json"
+      - ".github/workflows/datahub-servers.yml"
+      - ".github/actions/datahub-quickstart/**"
+      - "pyproject.toml"
+      - "uv.lock"
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: datahub-servers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  datahub-audit-servers:
+    name: DataHub audit (${{ matrix.server }} server)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [oldest, current]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Start a throwaway DataHub
+        id: server
+        uses: ./.github/actions/datahub-quickstart
+        with:
+          server-key: ${{ matrix.server }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install system build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev
+
+      - name: Create venv
+        run: uv venv --python 3.12
+
+      - name: Install package with all extras
+        run: uv pip install -e ".[all]"
+
+      - name: Run the server test
+        env:
+          DAGTOOLS_E2E_DATAHUB_AUDIT: "1"
+        run: |
+          set -o pipefail
+          .venv/bin/python -m pytest dag_tools_tests/test_datahub_audit_urns_server.py \
+            -q --no-header -rs 2>&1 | tee server-output.txt
+          if grep -qE "[0-9]+ skipped" server-output.txt; then
+            echo "::error::The server test SKIPPED, so this job proved nothing."
+            exit 1
+          fi
+
+      - name: Show docker state on failure
+        if: failure()
+        env:
+          QS_FILE: ${{ steps.server.outputs.file }}
+          QS_OVERRIDE: ${{ steps.server.outputs.override }}
+          QS_PROFILE_ARGS: ${{ steps.server.outputs.profile_args }}
+        run: |
+          docker ps -a || true
+          if [ -n "$QS_FILE" ] && [ -f "$QS_FILE" ]; then
+            # shellcheck disable=SC2086
+            docker compose -p datahub -f "$QS_FILE" -f "$QS_OVERRIDE" $QS_PROFILE_ARGS \
+              logs --tail 200 || true
+          fi
