@@ -68,6 +68,44 @@ def _recipe_cli() -> Path:
     return Path(cli)
 
 
+
+# A recipe config ignores keys it does not know, so a misspelt key would make a row record
+# nothing. Each listed config is checked in the recipe venv, the only place its plugin is
+# installed: (key holding the settings, "" for the top level; module; class).
+RECIPE_CONFIGS: Dict[str, List[Tuple[str, str, str]]] = {
+    "s3": [
+        ("", "datahub.ingestion.source.s3.config", "DataLakeSourceConfig"),
+        ("aws_config", "datahub.ingestion.source.aws.aws_common", "AwsConnectionConfig"),
+    ],
+}
+
+_FIELDS_SCRIPT = (
+    "import importlib, json, sys\n"
+    "cls = getattr(importlib.import_module(sys.argv[1]), sys.argv[2])\n"
+    "print(json.dumps(sorted(cls.model_fields)))\n"
+)
+
+
+def _check_recipe_keys() -> None:
+    """Fails before anything runs if a row of this job names a key its config lacks."""
+    from dag_tools_tests.datahub_characterization.rows import JOBS
+
+    python = str(_recipe_cli().parent / "python")
+    for source_type, base, rows in JOBS[JOB]:
+        for key, module, name in RECIPE_CONFIGS.get(source_type, []):
+            out = subprocess.run([python, "-c", _FIELDS_SCRIPT, module, name],
+                                 capture_output=True, text=True)
+            if out.returncode != 0:
+                pytest.fail(f"could not read the fields of {name} in the recipe venv:\n"
+                            + out.stderr[-2000:], pytrace=False)
+            fields = set(json.loads(out.stdout))
+            settings = [base, *(row for _, row in rows)]
+            keys = {k for d in settings for k in ((d.get(key) or {}) if key else d)}
+            unknown = sorted(keys - fields)
+            if unknown:
+                pytest.fail(f"{source_type} rows use keys {name} does not have: {unknown}",
+                            pytrace=False)
+
 # --- dag-tools' side -------------------------------------------------------------
 
 def _component_yaml(path: Path, type_name: str, attributes: Dict[str, Any]) -> None:
@@ -514,6 +552,7 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     harness.require_loopback(GMS)
     assert JOB in PROJECTS, f"unknown job {JOB!r}"
+    _check_recipe_keys()
 
     empty, _, _ = _settled()
     assert not empty["datasets"], (
