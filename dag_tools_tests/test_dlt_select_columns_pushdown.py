@@ -134,16 +134,16 @@ REPLACE = {"write_disposition": "replace"}
 
 
 def test_the_source_select_names_only_the_pushed_columns(source_db, tmp_path, statements):
-    _run(source_db, tmp_path, "p1", select_columns={"items": ["name"]},
+    _run(source_db, tmp_path, "p1", select_columns={"items": ["id", "name"]},
          hints={"items": {"primary_key": "id"}}, pipeline_kwargs=REPLACE)
     selects = _item_selects(statements)
     assert selects
     for s in selects:
-        assert _select_list(s) == {"name"}, s
+        assert _select_list(s) == {"id", "name"}, s
 
 
 def test_loaded_table_matches_the_map_only_result(source_db, tmp_path, monkeypatch):
-    kw = dict(select_columns={"items": ["name", "qty"]},
+    kw = dict(select_columns={"items": ["id", "name", "qty"]},
               hints={"items": {"primary_key": "id"}}, pipeline_kwargs=REPLACE)
     pushed = _table(_run(source_db, tmp_path, "pushed", **kw))
     monkeypatch.setattr(
@@ -151,54 +151,12 @@ def test_loaded_table_matches_the_map_only_result(source_db, tmp_path, monkeypat
     )
     mapped = _table(_run(source_db, tmp_path, "mapped", **kw))
     assert pushed == mapped
-    assert pushed[0] == ["name", "qty"] or set(pushed[0]) >= {"name", "qty"}
-
-
-def _map_only(monkeypatch):
-    """Leave the narrowing out for the calls made inside the context."""
-    ctx = monkeypatch.context()
-    return _MapOnly(ctx)
-
-
-class _MapOnly:
-    def __init__(self, ctx):
-        self.ctx = ctx
-
-    def __enter__(self):
-        patch = self.ctx.__enter__()
-        patch.setattr(parsing, "_make_select_pushdown_adapter", lambda config, inner: inner)
-
-    def __exit__(self, *exc):
-        return self.ctx.__exit__(*exc)
-
-
-_CURSOR_KW = dict(
-    select_columns={"items": ["name"]},
-    hints={"items": {
-        "primary_key": "id",
-        "incremental": {"cursor_path": "changed_on", "initial_value": "2026-01-01"},
-    }},
-    pipeline_kwargs={"write_disposition": "merge"},
-)
-
-
-def _first_error(source_db, tmp_path, name):
-    with pytest.raises(Exception) as exc:
-        _run(source_db, tmp_path, name, **_CURSOR_KW)
-    return str(exc.value) + repr(exc.value.__cause__) + repr(exc.value.__context__)
-
-
-def test_cursor_outside_select_columns_fails_as_it_does_today(source_db, tmp_path, monkeypatch):
-    """Existing limit, unchanged: the map removes the cursor before the incremental step."""
-    with _map_only(monkeypatch):
-        control = _first_error(source_db, tmp_path, "inc_ctl")
-    pushed = _first_error(source_db, tmp_path, "inc_push")
-    assert "IncrementalCursorPathMissing" in control
-    assert "IncrementalCursorPathMissing" in pushed
+    # Unselected columns stay in the schema, empty, as they always have.
+    assert pushed[0] == ["id", "name", "note", "changed_on", "qty"]
 
 
 def _merge_twice(source_db, tmp_path, name):
-    kw = dict(select_columns={"items": ["name"]},
+    kw = dict(select_columns={"items": ["id", "name"]},
               hints={"items": {"primary_key": "id"}},
               pipeline_kwargs={"write_disposition": "merge"})
     wh = _run(source_db, tmp_path, name, **kw)
@@ -208,27 +166,142 @@ def _merge_twice(source_db, tmp_path, name):
     conn.commit()
     conn.close()
     _run(source_db, tmp_path, name, **kw)
-    cols, rows = _table(wh)
-    return first, (cols, sorted(map(tuple, rows), key=repr))
+    return first, _table(wh)
 
 
-def test_key_outside_select_columns_loads_as_it_does_today(tmp_path, monkeypatch):
-    """Existing limit, unchanged: no dedup when the key is not selected."""
-    (tmp_path / "a").mkdir()
-    _make_source(tmp_path / "a" / "s.db")
-    with _map_only(monkeypatch):
-        control = _merge_twice(tmp_path / "a" / "s.db", tmp_path / "a", "mrg_ctl")
-    (tmp_path / "b").mkdir()
-    _make_source(tmp_path / "b" / "s.db")
-    pushed = _merge_twice(tmp_path / "b" / "s.db", tmp_path / "b", "mrg_push")
-    assert pushed == control
-    # The exact rows, as read from an unmodified master: every key is null
-    # (the map removed it) so the rows collapse on the first load and the
-    # second run adds a duplicate. Pushdown must not change either figure.
+def test_a_complete_select_columns_loads_and_merges_without_duplicates(source_db, tmp_path):
+    first, second = _merge_twice(source_db, tmp_path, "full")
     cols = ["id", "name", "note", "changed_on", "qty"]
-    row = (None, "a", None, None, None)
-    assert pushed[0] == (cols, [row])
-    assert pushed[1] == (cols, [row, row])
+    assert first == (cols, [(1, "a", None, None, None), (2, "b", None, None, None),
+                            (3, "c", None, None, None)])
+    assert second == (cols, [(1, "a", None, None, None), (2, "z", None, None, None),
+                             (3, "c", None, None, None)])
+
+
+def test_a_complete_select_columns_with_a_cursor_loads_incrementally(source_db, tmp_path):
+    kw = dict(
+        select_columns={"items": ["id", "name", "changed_on"]},
+        hints={"items": {
+            "primary_key": "id",
+            "incremental": {"cursor_path": "changed_on", "initial_value": "2026-01-01"},
+        }},
+        pipeline_kwargs={"write_disposition": "merge"},
+    )
+    wh = _run(source_db, tmp_path, "inc", **kw)
+    conn = sqlite3.connect(source_db)
+    conn.execute("INSERT INTO items VALUES (4,'d','n4','2026-01-04',40)")
+    conn.commit()
+    conn.close()
+    _run(source_db, tmp_path, "inc", **kw)
+    cols, rows = _table(wh)
+    assert cols == ["id", "name", "note", "changed_on", "qty"]
+    assert rows == [(1, "a", None, "2026-01-01", None), (2, "b", None, "2026-01-02", None),
+                    (3, "c", None, "2026-01-03", None), (4, "d", None, "2026-01-04", None)]
+
+
+# ---------------------------------------------------------------------------
+# A select_columns that leaves out a key or the cursor is refused at load.
+# ---------------------------------------------------------------------------
+
+
+def _refused(**kw):
+    with pytest.raises(ValueError) as exc:
+        DltAssetGroupConfig(name="p", **kw)
+    return str(exc.value)
+
+
+def test_primary_key_from_hints_is_required():
+    msg = _refused(select_columns={"items": ["name"]}, hints={"items": {"primary_key": "id"}})
+    assert "pipeline 'p'" in msg and "table 'items'" in msg and "['id']" in msg
+
+
+def test_a_composite_key_names_every_missing_column():
+    msg = _refused(select_columns={"items": ["name", "a"]},
+                   hints={"items": {"primary_key": ["a", "b", "c"]}})
+    assert "['b', 'c']" in msg
+
+
+def test_merge_key_is_required():
+    msg = _refused(select_columns={"items": ["name"]}, hints={"items": {"merge_key": "id"}})
+    assert "table 'items'" in msg and "['id']" in msg and "merge key" in msg
+
+
+def test_cursor_from_hints_is_required():
+    msg = _refused(select_columns={"items": ["id", "name"]},
+                   hints={"items": {"primary_key": "id",
+                                    "incremental": {"cursor_path": "changed_on"}}})
+    assert "['changed_on']" in msg and "incremental cursor" in msg
+
+
+def test_a_dotted_or_json_cursor_path_uses_its_top_level_column():
+    kw = dict(select_columns={"items": ["id"]}, hints={"items": {"primary_key": "id"}})
+    for path in ("payload.updated", "$.payload.updated", "payload[0]"):
+        hints = {"items": {"primary_key": "id", "incremental": {"cursor_path": path}}}
+        assert "['payload']" in _refused(select_columns=kw["select_columns"], hints=hints)
+
+
+def test_several_tables_are_named_in_one_error():
+    msg = _refused(
+        select_columns={"items": ["name"], "other": ["name"]},
+        hints={"items": {"primary_key": "id"}, "other": {"primary_key": "k"}},
+    )
+    assert "table 'items'" in msg and "table 'other'" in msg
+
+
+def test_an_empty_list_and_unlisted_tables_are_not_checked():
+    DltAssetGroupConfig(name="p", select_columns={"items": []},
+                        hints={"items": {"primary_key": "id"}})
+    DltAssetGroupConfig(name="p", select_columns={"items": ["name"]},
+                        hints={"other": {"primary_key": "id"}})
+
+
+def test_the_dev_loader_refuses_a_primary_key_from_table_config(tmp_path, monkeypatch):
+    from dag_tools.dlt_dev import build_runnables_from_defs
+
+    path = tmp_path / "defs.yaml"
+    path.write_text(
+        "type: dag_tools.DltPipelineComponent\n"
+        "attributes:\n"
+        "  source_config: {drivername: sqlite, credentials: 'sqlite:///x.db'}\n"
+        "  dest_config: {credentials: 'duckdb:///y.duckdb'}\n"
+        "  pipelines:\n"
+        "    one:\n"
+        "      sources: [items]\n"
+        "      table_config: {items: {primary_key: id, cursor: changed_on}}\n"
+        "      select_columns: {items: [name]}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc:
+        build_runnables_from_defs(str(path))
+    msg = str(exc.value)
+    assert "pipeline 'one'" in msg and "table 'items'" in msg and "['id', 'changed_on']" in msg
+
+
+def test_the_component_refuses_a_primary_key_from_table_config(tmp_path, monkeypatch):
+    from dag_tools_tests._dlt_component_helpers import load_component
+
+    with pytest.raises(Exception) as exc:
+        load_component(
+            tmp_path, monkeypatch,
+            pipelines={"p": {
+                "sources": ["widgets"],
+                "table_config": {"widgets": {"primary_key": "id", "cursor": "name"}},
+                "select_columns": {"widgets": ["name"]},
+            }},
+        )
+    msg = str(exc.value) + repr(exc.value.__cause__)
+    assert "table 'widgets'" in msg and "['id']" in msg
+    # A cursor given as table_config is named too.
+    with pytest.raises(Exception) as exc:
+        load_component(
+            tmp_path / "two", monkeypatch,
+            pipelines={"p": {
+                "sources": ["widgets"],
+                "table_config": {"widgets": {"primary_key": "id", "cursor": "name"}},
+                "select_columns": {"widgets": ["id"]},
+            }},
+        )
+    assert "['name']" in str(exc.value) + repr(exc.value.__cause__)
 
 
 def test_without_select_columns_the_query_reads_every_column(source_db, tmp_path, statements):
@@ -239,7 +312,7 @@ def test_without_select_columns_the_query_reads_every_column(source_db, tmp_path
 
 
 def test_unknown_select_column_is_ignored_as_before(source_db, tmp_path):
-    kw = dict(select_columns={"items": ["name", "nope"]},
+    kw = dict(select_columns={"items": ["id", "name", "nope"]},
               hints={"items": {"primary_key": "id"}}, pipeline_kwargs=REPLACE)
     cols, rows = _table(_run(source_db, tmp_path, "unk", **kw))
     assert "nope" not in cols and "name" in cols and len(rows) == 3
@@ -262,7 +335,7 @@ def test_a_query_callback_runs_after_the_narrowing(source_db, tmp_path, statemen
         return query.where(table.c.qty > 10)
 
     config = DltAssetGroupConfig(
-        name="qc", dest_schema="raw", select_columns={"items": ["name"]},
+        name="qc", dest_schema="raw", select_columns={"items": ["id", "name"]},
         hints={"items": {"primary_key": "id"}}, pipeline_kwargs=REPLACE,
     )
     source = _build(source_db, qcb, config, defer_table_reflect=defer)
@@ -275,7 +348,7 @@ def test_a_query_callback_runs_after_the_narrowing(source_db, tmp_path, statemen
     selects = _item_selects(statements)
     assert selects
     for s in selects:
-        assert _select_list(s) == {"name"}, s
+        assert _select_list(s) == {"id", "name"}, s
         assert "qty" in s.split("WHERE", 1)[1]
 
 
@@ -410,6 +483,76 @@ def test_a_non_sql_kind_keeps_only_the_map(tmp_path, monkeypatch):
     )
     rows = list(source.resources["items"])
     assert rows and all(set(r) == {"name"} for r in rows)
+
+
+def test_a_sql_cursor_named_modification_date_is_checked_like_any_other(tmp_path, monkeypatch):
+    from dag_tools.dlt_dev import build_runnables_from_defs
+    from dag_tools_tests._dlt_component_helpers import load_component
+
+    # The config alone cannot see the source kind and lets it pass...
+    DltAssetGroupConfig(
+        name="p", select_columns={"widgets": ["id"]},
+        hints={"widgets": {"primary_key": "id",
+                           "incremental": {"cursor_path": "modification_date"}}},
+    )
+    # ...so each load path decides once the kind is known.
+    with pytest.raises(Exception) as exc:
+        load_component(
+            tmp_path, monkeypatch,
+            pipelines={"p": {
+                "sources": ["widgets"],
+                "table_config": {"widgets": {"primary_key": "id", "cursor": "modification_date"}},
+                "select_columns": {"widgets": ["id"]},
+            }},
+        )
+    msg = str(exc.value) + repr(exc.value.__cause__)
+    assert "table 'widgets'" in msg and "['modification_date']" in msg
+
+    path = tmp_path / "defs.yaml"
+    path.write_text(
+        "type: dag_tools.DltPipelineComponent\n"
+        "attributes:\n"
+        "  source_config: {drivername: sqlite, credentials: 'sqlite:///x.db',"
+        " database: main, schema: main}\n"
+        "  dest_config: {credentials: 'duckdb:///y.duckdb'}\n"
+        "  pipelines:\n"
+        "    one:\n"
+        "      sources: [items]\n"
+        "      table_config: {items: {primary_key: id, cursor: modification_date}}\n"
+        "      select_columns: {items: [id]}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc:
+        build_runnables_from_defs(str(path))
+    assert "table 'items'" in str(exc.value) and "['modification_date']" in str(exc.value)
+
+
+def test_a_file_source_skips_the_listers_modification_date_cursor(tmp_path, monkeypatch):
+    def fake_filesystem(**kw):
+        return dlt.resource([{"id": 1, "name": "a"}], name="files")
+
+    @dlt.transformer
+    def passthrough(item):
+        yield item
+
+    monkeypatch.setattr(parsing, "filesystem", fake_filesystem)
+    monkeypatch.setattr(parsing, "read_parquet", lambda: passthrough)
+    lake = (tmp_path / "lake").as_uri()
+    config = DltAssetGroupConfig(
+        name="fs", dest_schema="raw", select_columns={"items": ["id", "name"]},
+        hints={"items": {"primary_key": "id",
+                         "incremental": {"cursor_path": "modification_date"}}},
+    )
+    runnable = build_dlt_runnables(
+        ["items"],
+        {"drivername": "filesystem", "bucket_url": lake, "database": "main", "schema": "main",
+         "destination": {"bucket_url": lake}},
+        {"type": "duckdb", "drivername": "duckdb", "credentials": str(tmp_path / "w.duckdb"),
+         "database": "warehouse", "schema": "raw"},
+        config,
+        destination_override=dlt.destinations.duckdb(str(tmp_path / "w.duckdb")),
+    )[0]
+    assert "items" in runnable.source.resources
 
 
 def test_pushdown_and_a_lookback_window_both_apply_to_one_table(tmp_path):
