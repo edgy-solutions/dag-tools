@@ -310,6 +310,10 @@ attributes:
     - s3
     - abs
     - filesystem
+
+  # (Optional) One environment for every URN the sensor builds (datasets, dagster-platform
+  # datasets, jobs). Unset, the environment comes from the asset key, else PROD.
+  # env: PROD
     
   # (Optional) Dynamic mappings from dict metadata keys out of the dagster log into datahub labels
   log_platform_mappings:

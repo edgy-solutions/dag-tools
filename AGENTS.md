@@ -44,6 +44,8 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/audit.md — ReadAuditComponent, TaggedWarehouseComponent (§4j).
 - docs/agents/contract-mapping.md — ContractMappingComponent (§4k).
 - docs/agents/dbt-datahub.md — CustomDbtProjectComponent (§4i).
+- docs/agents/datahub-audit.md — the read-only URN audit command (§4y).
+- docs/agents/datahub-characterization.md — what dag-tools publishes to DataHub, recorded per platform (§4z).
 - docs/agents/project-defs.md — the generic entry point, names checked across components (§4w).
 - docs/agents/repo-rules.md — reuse, components, configuration, backwards compatibility,
   which docs move together (§1, §2, §5, §6, §7).

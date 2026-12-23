@@ -1,11 +1,11 @@
 import copy
-import inspect
 import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import dlt
+from dlt.common.utils import is_typeerror_due_to_wrong_call
 from dlt.extract.source import DltSource
 from dlt.pipeline.pipeline import Pipeline
 from dagster import (
@@ -16,12 +16,14 @@ from dagster import (
     AssetsDefinition,
     BackfillPolicy,
     EnvVar,
+    MaterializeResult,
     PartitionsDefinition,
     TimeWindowPartitionsDefinition,
     multi_asset,
 )
 from dagster._check import inst_param
 from dagster_dlt import DagsterDltResource, build_dlt_asset_specs
+from dagster_dlt.translator import DltResourceTranslatorData
 
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     CustomDagsterDltTranslator,
@@ -37,7 +39,13 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
     DltAssetConfig,
     _LocalFilesystemCredentials,
 )
+from dag_tools.asset_wrappers.dlt_heal_run import heal_before_run
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
+from dag_tools.asset_wrappers.window_load import (
+    window_adapter,
+    refuse_window_delete_elsewhere,
+    window_run,
+)
 from dag_tools.asset_wrappers.sources.sql_ct_database import sql_ct_database
 from dlt.sources.sql_database import sql_database
 from dlt.sources.filesystem import filesystem, read_parquet
@@ -333,14 +341,12 @@ def _make_select_pushdown_adapter(
     that is not selected, since a WHERE does not need it in the SELECT list.
 
     ``inner`` (the row-filter / user query callback) runs on the narrowed
-    query. A name in ``select_columns`` that the table lacks is ignored, as
+    query, called as dlt calls a query callback: with four arguments, and
+    again with two when that raises a ``TypeError`` that names the callback's
+    own call. A name in ``select_columns`` that the table lacks is ignored, as
     the map ignores it; if none of the selected names exist the query is left
     whole.
     """
-    try:
-        inner_arity = len(inspect.signature(inner).parameters) if inner else 0
-    except (TypeError, ValueError):
-        inner_arity = 4
 
     def adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
         selected = config.select_columns.get(table.name)
@@ -350,9 +356,12 @@ def _make_select_pushdown_adapter(
                 query = query.with_only_columns(*columns)
         if inner is None:
             return query
-        if inner_arity == 2:
+        try:
+            return inner(query, table, incremental, engine)
+        except TypeError as error:
+            if not is_typeerror_due_to_wrong_call(error, inner):
+                raise
             return inner(query, table)
-        return inner(query, table, incremental, engine)
 
     return adapter
 
@@ -450,6 +459,17 @@ def build_dlt_source(
         # runs, so only the read narrows.
         if config.select_columns:
             query_callback = _make_select_pushdown_adapter(config, query_callback)
+        extra_kwargs: Dict[str, Any] = {}
+        if config.incremental_settings:
+            refuse_window_delete_elsewhere(config.incremental_settings, dest_driver)
+            if any(
+                spec.lookback_days or spec.load == "window"
+                for spec in config.incremental_settings.values()
+            ):
+                extra_kwargs["table_adapter_callback"] = window_adapter(
+                    config.incremental_settings,
+                    config.pipeline_kwargs.get("table_adapter_callback"),
+                )
         source = func(
             defer_table_reflect=defer_table_reflect,
             credentials=base["creds"],
@@ -463,7 +483,8 @@ def build_dlt_source(
             # source constructor (dlt >= 1.23 dropped write_disposition from
             # sql_database()); they are applied via apply_hints / the translator.
             **{k: v for k, v in config.pipeline_kwargs.items()
-               if k not in ("write_disposition", "table_name")}
+               if k not in ("write_disposition", "table_name", *extra_kwargs)},
+            **extra_kwargs,
         ).parallelize()
 
         write_disposition = config.pipeline_kwargs.get("write_disposition")
@@ -577,6 +598,7 @@ def instantiate_assets(
     # When ``config.name`` is set this expression is exactly what it was, which
     # is what confines the change to the None case (AGENTS.md §6).
     op_name = config.name or database.replace(".", "_")
+    build_time_schema = source.schema.clone()
 
     @dlt_assets_with_io_managers(
         dlt_source=source.parallelize(),
@@ -589,13 +611,64 @@ def instantiate_assets(
         extra_deps=extra_deps,
     )
     def dlt_asset(context: AssetExecutionContext, dlt: DagsterDltResource, config: DltAssetConfig):
-        yield from run_kind.execute(
+        restore_source_schema(source, build_time_schema)
+        healed = _heal_selected(context, translator, source, dlt_pipeline, group_config)
+        events = run_kind.execute(
             context, dlt,
             base=base, pipeline=dlt_pipeline, config=group_config,
             run_kwargs={**default_pipeline_kwargs, **config.pipeline_kwargs},
         )
+        yield from _with_healed(events, healed)
 
     return dlt_asset
+
+
+def _heal_selected(
+    context: Any, translator: Any, source: Any, pipeline: Any, config: Any
+) -> Dict[str, str]:
+    """Heal the selected resources' tables before ANY kind's ``execute`` runs.
+
+    Done here, around ``execute``, so a kind that overrides it is healed too. Returns
+    ``{table: "missing"|"empty"}``. With no ``heal:`` block it returns at once.
+    """
+    settings = getattr(config, "heal", None)
+    if settings is None or not settings.enabled:
+        return {}
+    selected = set(getattr(context, "selected_asset_keys", None) or [])
+    names: List[str] = []
+    for resource in source.selected_resources.values():
+        key = translator.get_asset_spec(
+            DltResourceTranslatorData(resource=resource, pipeline=pipeline)
+        ).key
+        if not selected or key in selected:
+            names.append(resource.name)
+    return heal_before_run(
+        pipeline, source.schema.name, names, settings, getattr(config, "heal_excluded", ()),
+    )
+
+
+def _with_healed(events: Any, healed: Dict[str, str]) -> Any:
+    """Add ``healed: {table: reason}`` to each materialization's metadata when something was healed."""
+    for event in events:
+        if healed and isinstance(event, MaterializeResult):
+            # _replace keeps every other field (data_version, check_results, tags).
+            yield event._replace(metadata={**(event.metadata or {}), "healed": dict(healed)})
+        else:
+            yield event
+
+
+def restore_source_schema(source: DltSource, build_time_schema: Any) -> None:
+    """Give the shared source a fresh copy of its build-time schema before a run.
+
+    The source is built once, when definitions load, and every run in the process
+    reuses it. dlt's extract step replaces ``source.schema`` with a clone of the
+    pipeline's schema and leaves it there. dagster-dlt 0.29 drops the pipeline's
+    local state before each run, so on the second run dlt merged the first run's
+    leftover schema into a fresh one and failed with ``KeyError: 'name'``. A subset
+    run clones the shared source, so it copied the leftover schema too.
+    Restoring the build-time schema makes every run start as the first one did.
+    """
+    source.schema = build_time_schema.clone()
 
 
 @dataclass
@@ -636,6 +709,17 @@ class DltRunnable:
             }
         elif refresh:
             raise ValueError("refresh needs the unit's source kind, and this runnable has none")
+        healed = heal_before_run(
+            self.pipeline, self.source.schema.name,
+            list(self.source.selected_resources), getattr(self.config, "heal", None),
+            getattr(self.config, "heal_excluded", ()),
+        )
+        if healed:
+            logger.warning("pipeline %r: healed %s", self.pipeline.pipeline_name, healed)
+        settings = getattr(self.config, "incremental_settings", None)
+        if settings:
+            with window_run(self.pipeline, self.source, settings):
+                return self.pipeline.run(self.source.parallelize(), **kwargs)
         return self.pipeline.run(self.source.parallelize(), **kwargs)
 
     def extract(self, **kwargs):

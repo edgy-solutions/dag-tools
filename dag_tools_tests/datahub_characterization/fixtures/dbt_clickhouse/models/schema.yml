@@ -1,0 +1,12 @@
+version: 2
+models:
+  - name: berth_load
+    columns:
+      - name: berth
+      - name: crates
+      - name: weight_kg
+  - name: crew_berths
+    columns:
+      - name: crew
+      - name: berth
+      - name: crates

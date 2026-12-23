@@ -369,6 +369,77 @@ def test_the_two_argument_callback_form_is_composed(source_db, tmp_path):
     assert calls == ["items"]
 
 
+def _three_parameters(calls):
+    def qcb(query, table, incremental=None):
+        calls.append(table.name)
+        return query
+    return qcb
+
+
+def _keywords(calls):
+    def qcb(query, table, **kw):
+        calls.append(table.name)
+        return query
+    return qcb
+
+
+@pytest.mark.parametrize("make", [_three_parameters, _keywords], ids=["incremental=None", "**kw"])
+def test_a_callback_dlt_would_call_with_two_arguments_is_called_with_two(source_db, tmp_path, statements, make):
+    """dlt calls with four, then with two when the call itself is refused; so does the adapter."""
+    calls: list = []
+    config = DltAssetGroupConfig(
+        name="qc3", dest_schema="raw", select_columns={"items": ["name"]},
+        pipeline_kwargs=REPLACE,
+    )
+    source = _build(source_db, make(calls), config)
+    dlt.pipeline("qc3", destination=dlt.destinations.duckdb(str(tmp_path / "q3.duckdb")),
+                 dataset_name="raw").run(source)
+    assert calls == ["items"]
+    selects = _item_selects(statements)
+    assert selects
+    for s in selects:
+        assert _select_list(s) == {"name"}, s
+
+
+def test_a_type_error_raised_inside_the_callback_is_not_retried(source_db, tmp_path):
+    calls = []
+
+    def qcb(query, table, incremental=None, engine=None):
+        # Accepts two arguments too, so a retry would run the body a second time.
+        calls.append(table.name)
+        raise TypeError("the callback's own failure")
+
+    config = DltAssetGroupConfig(
+        name="qc4", dest_schema="raw", select_columns={"items": ["name"]},
+        pipeline_kwargs=REPLACE,
+    )
+    source = _build(source_db, qcb, config)
+    pipe = dlt.pipeline("qc4", destination=dlt.destinations.duckdb(str(tmp_path / "q4.duckdb")),
+                        dataset_name="raw")
+    with pytest.raises(Exception) as error:
+        pipe.run(source)
+    chain, text = error.value, ""
+    while chain is not None:
+        text += str(chain)
+        chain = chain.__cause__ or chain.__context__
+    assert "the callback's own failure" in text
+    assert calls == ["items"]
+
+
+def test_a_selection_naming_only_unknown_columns_leaves_the_query_whole(source_db, tmp_path, statements):
+    config = DltAssetGroupConfig(
+        name="qc5", dest_schema="raw", select_columns={"items": ["nope"]},
+        pipeline_kwargs=REPLACE,
+    )
+    source = _build(source_db, None, config)
+    dlt.pipeline("qc5", destination=dlt.destinations.duckdb(str(tmp_path / "q5.duckdb")),
+                 dataset_name="raw").extract(source)
+    selects = _item_selects(statements)
+    assert selects
+    for s in selects:
+        assert _select_list(s) == {"id", "name", "note", "changed_on", "qty"}, s
+
+
 @pytest.mark.parametrize("defer", [True, False])
 def test_deferred_and_eager_reflection_both_narrow(source_db, tmp_path, statements, defer):
     config = DltAssetGroupConfig(
@@ -482,3 +553,66 @@ def test_a_file_source_skips_the_listers_modification_date_cursor(tmp_path, monk
         destination_override=dlt.destinations.duckdb(str(tmp_path / "w.duckdb")),
     )[0]
     assert "items" in runnable.source.resources
+
+
+def test_pushdown_and_a_lookback_window_both_apply_to_one_table(tmp_path):
+    """Both callbacks reach ``sql_database``: the SELECT is narrowed and the look-back widens its bound.
+
+    ``select_columns`` passes a query adapter and ``lookback_days`` a table
+    adapter (#230); a regression in their wiring would drop one of them.
+    The disposition is set to merge explicitly, so the second run's read is
+    driven by the stored cursor less one day.
+    """
+    from dag_tools.asset_wrappers.dlt_assets_factory import (
+        TableSpec,
+        build_incremental_settings,
+        build_table_hints,
+    )
+
+    path = tmp_path / "dated.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, note TEXT, d DATE, qty INTEGER)")
+    conn.executemany(
+        "INSERT INTO items VALUES (?,?,?,?)",
+        [(1, "n1", "2024-05-01", 10), (2, "n2", "2024-05-02", 20), (3, "n3", "2024-05-03", 30)],
+    )
+    conn.commit()
+    conn.close()
+
+    specs = {"items": TableSpec(primary_key="id", cursor="d", lookback_days=1)}
+    hints = build_table_hints(specs, {})
+    config_kw = dict(
+        select_columns={"items": ["id", "d", "qty"]},
+        hints=hints,
+        incremental_settings=build_incremental_settings(specs, hints, "merge"),
+        pipeline_kwargs={"write_disposition": "merge"},
+    )
+    warehouse = _run(path, tmp_path, "both", **config_kw)
+
+    seen: list = []
+
+    def grab(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "items" in statement \
+                and "sqlite_master" not in statement:
+            seen.append((statement, parameters))
+
+    event.listen(Engine, "before_cursor_execute", grab)
+    try:
+        _run(path, tmp_path, "both", **config_kw)
+    finally:
+        event.remove(Engine, "before_cursor_execute", grab)
+
+    assert seen
+    for statement, parameters in seen:
+        assert _select_list(statement) == {"id", "d", "qty"}
+        # The stored cursor is 2024-05-03; one day of look-back reads from May 2.
+        assert "WHERE" in statement.upper()
+        assert [str(p) for p in parameters] == ["2024-05-02"]
+    con = duckdb.connect(str(warehouse), read_only=True)
+    try:
+        count = con.execute("SELECT count(*) FROM raw.items").fetchone()[0]
+        note = con.execute("SELECT count(note) FROM raw.items").fetchone()[0]
+    finally:
+        con.close()
+    assert count == 3
+    assert note == 0
