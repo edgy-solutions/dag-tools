@@ -29,7 +29,7 @@ it back are named.
 
 **Now.** A table with a cursor keeps `append`, reads from the stored cursor and appends the new rows. A `load: window` table deletes from the window start and appends, as documented. A table with no cursor is still replaced, with or without a primary key, because append does not deduplicate on a key.
 
-**Duplicate risk.** A table that appends with a cursor keeps every version of a row whose cursor moves, so it can hold more than one row per key. Before, the replace hid this. If the table should hold one row per key, set `write_disposition: merge`. To check a table after upgrading: `SELECT <key>, count(*) FROM <table> GROUP BY <key> HAVING count(*) > 1`.
+**Duplicate risk.** A table that appends with a cursor keeps every version of a row whose cursor moves, so it can hold more than one row per key. Before, the replace hid this. If the table should hold one row per key, set `write_disposition: merge`. To check a table after upgrading: `SELECT <key>, count(*) FROM <table> GROUP BY <key> HAVING count(*) > 1`. A table with `lookback_days` that appends without `load: window` now re-reads the look-back rows and appends them again on every run, which the replace also hid; use `write_disposition: merge` or `load: window` for it. The same query finds those copies.
 
 **Signatures, exports and defaults:** no signature or export changed. The load of a cursor table that appends (including one with no `write_disposition`) changed, from replaced in full to appended from the cursor.
 
