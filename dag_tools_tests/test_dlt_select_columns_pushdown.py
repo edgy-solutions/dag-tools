@@ -296,6 +296,77 @@ def test_the_two_argument_callback_form_is_composed(source_db, tmp_path):
     assert calls == ["items"]
 
 
+def _three_parameters(calls):
+    def qcb(query, table, incremental=None):
+        calls.append(table.name)
+        return query
+    return qcb
+
+
+def _keywords(calls):
+    def qcb(query, table, **kw):
+        calls.append(table.name)
+        return query
+    return qcb
+
+
+@pytest.mark.parametrize("make", [_three_parameters, _keywords], ids=["incremental=None", "**kw"])
+def test_a_callback_dlt_would_call_with_two_arguments_is_called_with_two(source_db, tmp_path, statements, make):
+    """dlt calls with four, then with two when the call itself is refused; so does the adapter."""
+    calls: list = []
+    config = DltAssetGroupConfig(
+        name="qc3", dest_schema="raw", select_columns={"items": ["name"]},
+        pipeline_kwargs=REPLACE,
+    )
+    source = _build(source_db, make(calls), config)
+    dlt.pipeline("qc3", destination=dlt.destinations.duckdb(str(tmp_path / "q3.duckdb")),
+                 dataset_name="raw").run(source)
+    assert calls == ["items"]
+    selects = _item_selects(statements)
+    assert selects
+    for s in selects:
+        assert _select_list(s) == {"name"}, s
+
+
+def test_a_type_error_raised_inside_the_callback_is_not_retried(source_db, tmp_path):
+    calls = []
+
+    def qcb(query, table, incremental=None, engine=None):
+        # Accepts two arguments too, so a retry would run the body a second time.
+        calls.append(table.name)
+        raise TypeError("the callback's own failure")
+
+    config = DltAssetGroupConfig(
+        name="qc4", dest_schema="raw", select_columns={"items": ["name"]},
+        pipeline_kwargs=REPLACE,
+    )
+    source = _build(source_db, qcb, config)
+    pipe = dlt.pipeline("qc4", destination=dlt.destinations.duckdb(str(tmp_path / "q4.duckdb")),
+                        dataset_name="raw")
+    with pytest.raises(Exception) as error:
+        pipe.run(source)
+    chain, text = error.value, ""
+    while chain is not None:
+        text += str(chain)
+        chain = chain.__cause__ or chain.__context__
+    assert "the callback's own failure" in text
+    assert calls == ["items"]
+
+
+def test_a_selection_naming_only_unknown_columns_leaves_the_query_whole(source_db, tmp_path, statements):
+    config = DltAssetGroupConfig(
+        name="qc5", dest_schema="raw", select_columns={"items": ["nope"]},
+        pipeline_kwargs=REPLACE,
+    )
+    source = _build(source_db, None, config)
+    dlt.pipeline("qc5", destination=dlt.destinations.duckdb(str(tmp_path / "q5.duckdb")),
+                 dataset_name="raw").extract(source)
+    selects = _item_selects(statements)
+    assert selects
+    for s in selects:
+        assert _select_list(s) == {"id", "name", "note", "changed_on", "qty"}, s
+
+
 @pytest.mark.parametrize("defer", [True, False])
 def test_deferred_and_eager_reflection_both_narrow(source_db, tmp_path, statements, defer):
     config = DltAssetGroupConfig(

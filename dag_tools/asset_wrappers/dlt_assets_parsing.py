@@ -1,11 +1,11 @@
 import copy
-import inspect
 import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import dlt
+from dlt.common.utils import is_typeerror_due_to_wrong_call
 from dlt.extract.source import DltSource
 from dlt.pipeline.pipeline import Pipeline
 from dagster import (
@@ -340,14 +340,12 @@ def _make_select_pushdown_adapter(
     that is not selected, since a WHERE does not need it in the SELECT list.
 
     ``inner`` (the row-filter / user query callback) runs on the narrowed
-    query. A name in ``select_columns`` that the table lacks is ignored, as
+    query, called as dlt calls a query callback: with four arguments, and
+    again with two when that raises a ``TypeError`` that names the callback's
+    own call. A name in ``select_columns`` that the table lacks is ignored, as
     the map ignores it; if none of the selected names exist the query is left
     whole.
     """
-    try:
-        inner_arity = len(inspect.signature(inner).parameters) if inner else 0
-    except (TypeError, ValueError):
-        inner_arity = 4
 
     def adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
         selected = config.select_columns.get(table.name)
@@ -357,9 +355,12 @@ def _make_select_pushdown_adapter(
                 query = query.with_only_columns(*columns)
         if inner is None:
             return query
-        if inner_arity == 2:
+        try:
+            return inner(query, table, incremental, engine)
+        except TypeError as error:
+            if not is_typeerror_due_to_wrong_call(error, inner):
+                raise
             return inner(query, table)
-        return inner(query, table, incremental, engine)
 
     return adapter
 

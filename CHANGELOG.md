@@ -44,7 +44,8 @@ Not verified by anyone against a real server: the window delete in both styles o
   and the map after extraction dropped the unwanted ones. A query adapter now limits the SELECT list to exactly the
   `select_columns` of that table; the reflected table is left whole, so the schema dlt builds and the loaded rows are
   as before, and the map after extraction still runs. A row-filter or user query callback runs after the narrowing and
-  may filter on a column that is not selected. A name in `select_columns` the table lacks is ignored, as before; if
+  may filter on a column that is not selected; it is called as dlt calls it, with four arguments and again with two
+  when the first call itself is refused, so any callback dlt accepts still works. A name in `select_columns` the table lacks is ignored, as before; if
   none exist the query stays whole. No signature, export or default changed.
   Known limits: tables an MSSQL source loads through change tracking use their own generators that never see a query
   adapter, so they stay on the map alone; non-SQL source kinds are untouched. Two existing behaviours are not altered:
