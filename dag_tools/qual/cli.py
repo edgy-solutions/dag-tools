@@ -1590,6 +1590,12 @@ app.add_typer(dlt_app)
 from dag_tools.audit.cli import audit_app  # noqa: E402
 
 app.add_typer(audit_app)
+
+# `dagtools datahub ...` lives in dag_tools.datahub_audit: read-only GraphQL
+# queries, no Dagster and no acryl-datahub import.
+from dag_tools.datahub_audit.cli import datahub_app  # noqa: E402
+
+app.add_typer(datahub_app)
 from dag_tools.documents.cli import documents_app  # noqa: E402
 app.add_typer(documents_app)
 
