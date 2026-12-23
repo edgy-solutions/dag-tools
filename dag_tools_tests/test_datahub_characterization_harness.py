@@ -420,3 +420,22 @@ def test_urn_list_reads_datahub_inputs_in_any_wrapper():
     assert h.urn_list(dg.MetadataValue.text(a)) == [a]
     assert h.urn_list(None) == []
     assert h.urn_list({"x": a}) == []
+
+
+def test_s3_rows_only_use_fields_of_the_s3_source_config():
+    """The recipe config accepts unknown keys silently, so a misspelt key would make a row
+    show nothing. Skipped where the s3 plugin is not installed."""
+    try:
+        from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
+        from datahub.ingestion.source.s3.config import DataLakeSourceConfig
+    except Exception:
+        pytest.skip("acryl-datahub's s3 plugin is not installed")
+    from dag_tools_tests.datahub_characterization import rows
+
+    [(source_type, base, variants)] = rows.JOBS["s3"]
+    assert source_type == "s3"
+    fields = set(DataLakeSourceConfig.model_fields)
+    aws_fields = set(AwsConnectionConfig.model_fields)
+    keys = set(base) | {key for _, settings in variants for key in settings}
+    assert keys <= fields, sorted(keys - fields)
+    assert set(base["aws_config"]) <= aws_fields

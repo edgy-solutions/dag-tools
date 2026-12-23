@@ -152,6 +152,66 @@ def _mssql_project(root: Path) -> Path:
     return defs
 
 
+S3_ENDPOINT = "http://localhost:58333"  # a host NAME: dag-tools reads an endpoint's first label
+S3_BUCKET = "char-dock"
+
+
+def _s3_seed() -> None:
+    """The bucket and two parquet folders, written through boto3 to SeaweedFS. The folder
+    `DockShifts` is mixed case on purpose, as in postgres_seed.sql: without one, a case
+    difference between publishers could not show up."""
+    import io
+
+    import boto3
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    client = boto3.client(
+        "s3", endpoint_url=S3_ENDPOINT, aws_access_key_id="char",
+        aws_secret_access_key="char-secret-1", region_name="us-east-1",
+    )
+    try:
+        client.create_bucket(Bucket=S3_BUCKET)
+    except client.exceptions.BucketAlreadyOwnedByYou:
+        pass
+    tables = {
+        "crates": pa.table({
+            "crate_id": pa.array([1, 2, 3], pa.int32()),
+            "berth": ["north", "south", "north"],
+            "weight_kg": [120.5, 80.0, 45.25],
+        }),
+        "DockShifts": pa.table({
+            "shift_id": pa.array([1, 2], pa.int32()),
+            "crew": ["alpha", "bravo"],
+            "berth": ["north", "south"],
+        }),
+    }
+    for name, table in tables.items():
+        buffer = io.BytesIO()
+        pq.write_table(table, buffer)
+        client.put_object(Bucket=S3_BUCKET, Key=f"char_src/harbor/{name}/part-0.parquet",
+                          Body=buffer.getvalue())
+
+
+def _s3_project(root: Path) -> Path:
+    """dlt filesystem (SeaweedFS) -> ClickHouse, dbt on ClickHouse, lineage."""
+    _s3_seed()
+    defs = _new_defs(root)
+    _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
+        "source_config": {
+            "drivername": "filesystem",
+            "aws_access_key_id": "char", "aws_secret_access_key": "char-secret-1",
+            "endpoint_url": S3_ENDPOINT,
+            "database": "char_src", "schema": "harbor",
+            "destination": {"bucket_url": f"s3://{S3_BUCKET}"},
+        },
+        "dest_config": CLICKHOUSE_DEST,
+        "pipelines": {"harbor_landing": {"sources": ["crates", "DockShifts"], "dest_schema": "landing"}},
+    })
+    _dbt_and_lineage(root, defs, "dbt_clickhouse")
+    return defs
+
+
 def _superset_objects() -> None:
     """Superset on the postgres job's dbt models, as someone would build it: a database
     connection to ClickHouse, a physical dataset (`berth_load`) and a virtual one (SQL on
@@ -236,7 +296,7 @@ def _dbt_project(root: Path) -> Path:
 
 
 PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project,
-            "dbt": _dbt_project}
+            "dbt": _dbt_project, "s3": _s3_project}
 # What a job builds beside DataHub after dag-tools has published and the baseline is read.
 AFTER_BASELINE = {"superset": _superset_objects}
 

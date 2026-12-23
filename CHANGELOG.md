@@ -38,6 +38,7 @@ Not verified by anyone against a real server: the window delete in both styles o
 
 - Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
 - Tests and CI only: the DataHub characterization gains a `dbt` job. dag-tools' dbt component runs without `datahub_config` (plain `dbt build`, no ingest of its own) beside the lineage component, so the baseline is what the sensor alone publishes for dbt assets on ClickHouse; DataHub's own `dbt` recipe then runs against that project's manifest and catalog, one row per setting, each rolled back. No signature, export or default changed; no URN or publication code changed.
+- Tests and CI only: the DataHub characterization gains an `s3` job: SeaweedFS (not MinIO) holds two parquet folders, the dlt filesystem source loads them into ClickHouse, then dbt and the lineage sensor as in the postgres job, and DataHub's `s3` recipe runs over the same bucket row by row; the recipe venv gains the `s3` plugin. No signature, export or default changed.
 
 ## 0.26.0 — 2026-12-20
 
