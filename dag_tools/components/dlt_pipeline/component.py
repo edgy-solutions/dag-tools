@@ -13,6 +13,7 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
     DltAssetGroupConfig,
     TableSpec,
     build_incremental_settings,
+    refuse_bulk_keys,
     heal_exclusions,
     build_table_hints,
 )
@@ -138,6 +139,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 name: TableSpec.model_validate(spec)
                 for name, spec in raw_table_config.items()
             }
+            refuse_bulk_keys(pipeline_key, table_config, kind)
             unknown_tables = sorted(set(table_config) - set(sources))
             if unknown_tables:
                 raise ValueError(
@@ -168,12 +170,13 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 ),
                 reference=callback_reference,
                 kind_label=kind.sql_refusal_label,
+                kind_note=kind.sql_refusal_note,
             )
 
             name = pipeline_name(pipeline_key, pipeline_attrs)
             pipeline_attrs.pop("name", None)
             pydantic_config = DltAssetGroupConfig(
-                name=name, heal=heal,
+                name=name, heal=heal, table_specs=table_config,
                 heal_excluded=heal_exclusions(pipeline_key, table_config, heal),
                 **pipeline_attrs,
             )

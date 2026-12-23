@@ -28,6 +28,7 @@ from dagster_dlt.translator import DltResourceTranslatorData
 from dag_tools.asset_wrappers.dlt_assets_factory import (
     CustomDagsterDltTranslator,
     DltAssetGroupConfig,
+    _refuse_select_columns_without_keys,
     apply_destination_naming,
     ENV_VARS,
     config_to_credentials,
@@ -376,6 +377,23 @@ def _make_select_pushdown_adapter(
             return inner(query, table)
 
     return adapter
+
+
+def _refuse_lister_cursor_outside_select_columns(
+    units: List[Dict[str, Any]], config: DltAssetGroupConfig
+) -> None:
+    """Refuse, at load, a ``modification_date`` cursor the column map would strip.
+
+    The config's own check leaves that cursor alone because only a file source
+    reads it in the lister, outside the rows. Any unit that is not a file source
+    (the condition ``build_dlt_source`` uses) reads it from the rows like any
+    other cursor.
+    """
+    if any(
+        getattr(unit["base"].get("creds"), "drivername", None) != "filesystem"
+        for unit in units
+    ):
+        _refuse_select_columns_without_keys(config, lister_cursor_is_a_row_column=True)
 
 
 def build_dlt_source(
@@ -910,6 +928,7 @@ def build_dlt_runnables(
         staging=staging, staging_config=staging_config,
         destination_override=destination_override,
     )
+    _refuse_lister_cursor_outside_select_columns(units, config)
     runnables = []
     for unit in units:
         unit.setdefault("kind", kind)
@@ -962,6 +981,7 @@ def create_dlt_assets(
         sources, source_config, dest_config, config,
         staging=staging, staging_config=staging_config,
     )
+    _refuse_lister_cursor_outside_select_columns(units, config)
     _assets: List[Union[AssetsDefinition, AssetSpec]] = list(specs)
 
     for unit in units:

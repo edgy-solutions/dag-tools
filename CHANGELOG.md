@@ -15,13 +15,20 @@ it back are named.
 ### Summary
 
 - **Signatures:** none changed; additive optional fields only. `DltAssetGroupConfig` gains `incremental_settings`
-  (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and `window_delete` (all default `None`).
+  (default empty) and `table_specs` (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and
+  `window_delete`, then `transport`, `window_days` and `horizon_days` (all default `None`). `callback_for` gains the
+  keyword `kind_note` (default `None`). `SourceKind` gains the class attributes `accepts_bulk_keys` (default `False`)
+  and `sql_refusal_note` (default `None`).
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
-  `build_incremental_settings`.
+  `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
+  `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
+  and exports no new name.
 - **Defaults:** one behaviour changed: a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
-  (see below).
+  (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
+  refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
+  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 
@@ -47,6 +54,20 @@ Optional per-table keys for SQL tables in `table_config`, next to `cursor`. With
 
 Not verified by anyone against a real server: the window delete in both styles on ClickHouse, the lightweight version gate, `lookback_days` on an Oracle DATE column, the cap, and the adapter on the MSSQL source kind. Tests use a SQLite source and a DuckDB destination, and pass on dlt 1.23.0 (locked) and 1.33.0 (an unlocked install).
 
+### Added: the `snowflake_bulk` source kind
+
+A dlt source kind, `source_config.type: snowflake_bulk`, that reads whole Snowflake tables in cursor windows (the plain
+`snowflake` type still means the SQL kind). It sets one of two transports per table with `table_config.<table>.transport`:
+`arrow` (default) casts the connector's Arrow batches to one planned schema and yields them; `unload` has the warehouse
+write each window as Parquet to a temporary stage, fetches the files, checks each footer against the plan and hands the
+file to dlt unread, in the destination table's column order (needed where Parquet is loaded by position). `window_days`
+and `horizon_days` size the windows. The cursor is kept in dlt's incremental state layout, so `lookback_days`,
+`cursor_cap` and `load: window` act on it. Refused, naming pipeline, table and key: `row_filters`, `query_callback`,
+`include_blobs`, `table_prefix`, `ingest_runs`, `initial_value`, `unload` with a normalizer that adds `_dlt_` columns,
+and an `unload` type that conflicts with the stored one. Not verified by anyone against a real Snowflake account.
+Opt-in `scripts/benchmark_snowflake_bulk.py` times the two transports. Signatures, exports and defaults: nothing
+existing changes; every addition is listed in the Summary above.
+
 ### Added
 
 - Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
@@ -56,6 +77,21 @@ Not verified by anyone against a real server: the window delete in both styles o
 
 ### Changed
 
+- **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
+  at load.** The error names the pipeline, every table affected and the exact columns to add to its `select_columns`.
+  The key or cursor may come from `table_config` or from `hints` (a string or a list; a dotted or JSON cursor path
+  counts by its top-level column). Before, a cursor left out failed at the first run with
+  `IncrementalCursorPathMissing`, and a merge key left out loaded every row with a null key, so the table collapsed
+  to one row and each later run added a duplicate. Who is affected: pipelines whose `select_columns` omits one of
+  those columns; they fail at load until the columns are added. That includes an append or replace table whose
+  primary key is named but not selected, which loaded before. The refusal is raised while the definitions load, so
+  the whole code location fails to load, not only that pipeline. Pipelines with a complete `select_columns`, and tables without one, load exactly as before.
+  Tables that already hold such duplicate rows are not cleaned: a full reload repairs them, through the healing
+  `missing_tables` path or by dropping the table by hand. The check runs once, where the pipeline settings are built,
+  so the component, the Restate sync components, the dev loader and `dagtools dlt run` all meet it, for every source
+  kind including MSSQL change tracking. A `modification_date` cursor is checked like any other, except on file sources,
+  where the file lister owns it and it is skipped; that is decided where the source kind is known. No signature or export changed, and no default changed for a complete configuration. Not
+  verified by anyone against a real Oracle, MSSQL or Snowflake server.
 - **`select_columns` now narrows the source SELECT for SQL source kinds.** Before, every column was read and moved
   and the map after extraction dropped the unwanted ones. A query adapter now limits the SELECT list to exactly the
   `select_columns` of that table; the reflected table is left whole, so the schema dlt builds and the loaded rows are
@@ -64,10 +100,8 @@ Not verified by anyone against a real server: the window delete in both styles o
   when the first call itself is refused, so any callback dlt accepts still works. A name in `select_columns` the table lacks is ignored, as before; if
   none exist the query stays whole. No signature, export or default changed.
   Known limits: tables an MSSQL source loads through change tracking use their own generators that never see a query
-  adapter, so they stay on the map alone; non-SQL source kinds are untouched. Two existing behaviours are not altered:
-  a table whose incremental cursor is not in `select_columns` fails on its first run with `IncrementalCursorPathMissing`
-  (the map removes the cursor before the incremental step), and a merge whose key is not in `select_columns` does not
-  deduplicate. Tested on SQLite and DuckDB only. Not verified by anyone against a real Oracle, MSSQL or Snowflake
+  adapter, so they stay on the map alone; non-SQL source kinds are untouched. Tested on SQLite and DuckDB only. Not
+  verified by anyone against a real Oracle, MSSQL or Snowflake
   server.
 
 ## 0.26.0 — 2026-12-20
