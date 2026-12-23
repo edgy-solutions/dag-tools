@@ -1,0 +1,5 @@
+crate_id,CrateCode,berth,weight_kg
+1,C-100,north,420
+2,C-101,north,310
+3,C-102,south,275
+4,C-103,east,500

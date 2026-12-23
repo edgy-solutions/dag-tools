@@ -1,0 +1,14 @@
+version: 2
+# Mixed case: the seed column CrateCode is carried into gate_load as it is. Recorded, never fixed.
+models:
+  - name: berth_weight
+    columns:
+      - name: berth
+      - name: crew
+      - name: weight_kg
+  - name: gate_load
+    columns:
+      - name: pass_id
+      - name: crate_id
+      - name: CrateCode
+      - name: weight_kg
