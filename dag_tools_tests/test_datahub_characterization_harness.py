@@ -421,3 +421,93 @@ def test_urn_list_reads_datahub_inputs_in_any_wrapper():
     assert h.urn_list(None) == []
     assert h.urn_list({"x": a}) == []
 
+
+
+# --- the recipe-key check ------------------------------------------------------------
+# `_check_recipe_keys` runs in the live job only, against the recipe venv. These tests point
+# it at this venv, which has DataHub's AWS config but not the s3 plugin, so the top-level
+# branch is exercised with `AwsConnectionConfig` standing in for the source config.
+
+AWS_UNDER_KEY = ("aws_config", "datahub.ingestion.source.aws.aws_common", "AwsConnectionConfig")
+AWS_AT_TOP = ("", "datahub.ingestion.source.aws.aws_common", "AwsConnectionConfig")
+
+
+@pytest.fixture
+def char(monkeypatch: pytest.MonkeyPatch):
+    import dag_tools_tests.test_datahub_characterization as char
+
+    scripts = Path(sys.executable).parent
+    cli = next((p for p in (scripts / "datahub", scripts / "datahub.exe") if p.is_file()), None)
+    if cli is None:
+        pytest.fail(f"no datahub CLI beside {sys.executable}", pytrace=False)
+    monkeypatch.setenv("DAGTOOLS_CHAR_RECIPE_CLI", str(cli))
+    monkeypatch.setattr(char, "JOB", "s3")
+    return char
+
+
+def test_recipe_keys_the_real_s3_rows_pass_under_aws_config(char, monkeypatch):
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [AWS_UNDER_KEY]})
+    char._check_recipe_keys()
+
+
+def test_recipe_keys_a_misspelt_key_in_the_base_fails(char, monkeypatch):
+    from dag_tools_tests.datahub_characterization import rows
+
+    base = {**rows.S3_BASE, "aws_config": {**rows.S3_BASE["aws_config"], "aws_regoin": "x"}}
+    monkeypatch.setitem(rows.JOBS, "s3", [("s3", base, rows.S3_ROWS)])
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [AWS_UNDER_KEY]})
+    with pytest.raises(pytest.fail.Exception, match="aws_regoin"):
+        char._check_recipe_keys()
+
+
+def test_recipe_keys_a_misspelt_key_in_a_row_fails(char, monkeypatch):
+    from dag_tools_tests.datahub_characterization import rows
+
+    monkeypatch.setitem(rows.JOBS, "s3", [("s3", rows.S3_BASE, [("r", {"aws_config": {"aws_regoin": "x"}})])])
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [AWS_UNDER_KEY]})
+    with pytest.raises(pytest.fail.Exception, match="aws_regoin"):
+        char._check_recipe_keys()
+
+
+def test_recipe_keys_at_the_top_level_names_only_the_unknown_one(char, monkeypatch):
+    from dag_tools_tests.datahub_characterization import rows
+
+    monkeypatch.setitem(rows.JOBS, "s3", [("s3", {"aws_region": "x"}, [("r", {"aws_regoin": "y"})])])
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [AWS_AT_TOP]})
+    with pytest.raises(pytest.fail.Exception, match=r"\['aws_regoin'\]"):
+        char._check_recipe_keys()
+
+
+def test_recipe_keys_at_the_top_level_pass_when_known(char, monkeypatch):
+    from dag_tools_tests.datahub_characterization import rows
+
+    monkeypatch.setitem(rows.JOBS, "s3", [("s3", {"aws_region": "x"}, [("r", {"aws_endpoint_url": "y"})])])
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [AWS_AT_TOP]})
+    char._check_recipe_keys()
+
+
+def test_recipe_keys_an_unreadable_config_fails_and_does_not_skip(char, monkeypatch):
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [("", "datahub.no_such_module", "X")]})
+    with pytest.raises(pytest.fail.Exception, match="could not read the fields of X"):
+        char._check_recipe_keys()
+
+
+def test_recipe_keys_a_job_with_no_listed_config_checks_nothing(char, monkeypatch):
+    monkeypatch.setattr(char, "JOB", "dbt")
+    monkeypatch.setattr(char, "RECIPE_CONFIGS", {"s3": [("", "datahub.no_such_module", "X")]})
+    char._check_recipe_keys()
+
+
+def test_recipe_keys_are_checked_before_the_job_touches_datahub(char, monkeypatch, tmp_path):
+    """The live test calls the check first: here it raises, and nothing after it may run
+    (the next step would read the default DataHub address, where nothing listens)."""
+
+    class Checked(Exception):
+        pass
+
+    def check() -> None:
+        raise Checked
+
+    monkeypatch.setattr(char, "_check_recipe_keys", check)
+    with pytest.raises(Checked):
+        char.test_record_what_datahub_holds(tmp_path, monkeypatch)
