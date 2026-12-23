@@ -5,7 +5,6 @@ records every statement. The tables, columns and credentials are synthetic.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 import shutil
@@ -835,10 +834,11 @@ def test_stored_dlt_columns_are_neither_selected_nor_reordered_by_an_unload(
     stored = unit.pipeline.default_schema.tables["orders"]["columns"]
     assert any(n.startswith("_dlt_") for n in stored)
     world.calls.clear()
-    # DuckDB then refuses the file, which has no value for its NOT NULL _dlt_load_id; what
-    # this test pins is what the unload selects, which happens before that.
-    with contextlib.suppress(Exception):
+    # The load then fails: the imported file has no value for the stored NOT NULL _dlt_load_id.
+    # That limit is pinned here too; what the unload selects happens before it.
+    with pytest.raises(Exception) as failed:
         run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    assert "_dlt_load_id" in repr(failed.value) or "_dlt_load_id" in str(failed.value.__cause__)
     assert re.findall(r'AS "([^"]+)"', world.statements("COPY")[0]) == ["id", "note", "day"]
 
 
