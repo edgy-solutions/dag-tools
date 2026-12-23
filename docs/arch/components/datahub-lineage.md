@@ -28,6 +28,7 @@ This record covers what the chart and code provide by default, and what a deploy
 | `environments` | a list of five environment names | key segments read as the dataset's fabric |
 | `platforms` | a list of three database platform names | key segments read as the platform |
 | `filesystem_platforms` | the module's list of path-style platforms | platforms whose dataset names are a path |
+| `env` | not set | one environment for every URN the sensor builds; unset, it comes from the key, else PROD. Checked against DataHub's environment names when definitions load. The broker's routing key (`physical_urn_for`) does not read it and still derives the environment from the key, so with `env` set the two differ in that segment |
 | `log_platform_mappings` | one metadata key mapped to one platform | metadata keys that imply a platform when `destination_name` is absent |
 | `platform_mappings` | empty | overrides for producer platform to DataHub platform |
 | `emit_dagster_assets` | `false` | also write a Dagster-platform dataset |

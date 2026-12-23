@@ -1,0 +1,15 @@
+version: 2
+# The tables dlt writes into ClickHouse: database char_wh, dataset landing,
+# so each is named landing___<table> (dlt's ClickHouse layout).
+# The source name starts with "dlt", which is how dag-tools' dbt translator keys a source
+# under dlt/ and so links it to the dlt asset that fills it.
+# dlt writes the quoted mixed-case Postgres table "DockShifts" as dock_shifts (its
+# snake_case naming), while dag-tools keys that asset landing___dockshifts. The source
+# names the physical table, so this one is not linked to its dlt asset: that is what
+# dag-tools does today, and the characterization records it.
+sources:
+  - name: dlt_landing
+    schema: char_wh
+    tables:
+      - name: landing___crates
+      - name: landing___dock_shifts

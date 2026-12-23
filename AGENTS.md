@@ -33,7 +33,7 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/restate.md — durable state machines, double-writes, worker deployment (§3, §4).
 - docs/agents/otel-api-sync.md — the engine, the component, sessions and concurrency (§4a).
 - docs/agents/schedules.md — ScheduleComponent, cross-pipeline schedules, missing keys, exclusions (§4x).
-- docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p).
+- docs/agents/dlt.md — source kinds, per-pipeline schedules (§4p), the snowflake_bulk kind.
 - docs/agents/airbyte.md — AirbyteComponent, keys, credentials, recorded state (§4t).
 - docs/agents/connections.md — ConnectionsComponent, settings shapes, env references (§4v).
 - docs/agents/databricks.md — DatabricksTaskComponent, the Pipes transport (§4u).
@@ -44,6 +44,8 @@ docs/agents/, one file per area, and add one line to the index below.
 - docs/agents/audit.md — ReadAuditComponent, TaggedWarehouseComponent (§4j).
 - docs/agents/contract-mapping.md — ContractMappingComponent (§4k).
 - docs/agents/dbt-datahub.md — CustomDbtProjectComponent (§4i).
+- docs/agents/datahub-audit.md — the read-only URN audit command (§4y).
+- docs/agents/datahub-characterization.md — what dag-tools publishes to DataHub, recorded per platform (§4z).
 - docs/agents/project-defs.md — the generic entry point, names checked across components (§4w).
 - docs/agents/repo-rules.md — reuse, components, configuration, backwards compatibility,
   which docs move together (§1, §2, §5, §6, §7).

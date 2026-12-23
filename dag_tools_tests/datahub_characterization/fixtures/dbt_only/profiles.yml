@@ -1,0 +1,13 @@
+char_dock:
+  target: dev
+  outputs:
+    dev:
+      type: clickhouse
+      driver: http
+      host: 127.0.0.1
+      port: 58123
+      user: char
+      password: char
+      schema: char_dock
+      secure: false
+      threads: 2
