@@ -35,7 +35,7 @@ services:
       retries: 80
 
   clickhouse:
-    profiles: ["postgres", "mssql", "superset"]
+    profiles: ["postgres", "mssql", "superset", "dbt"]
     image: clickhouse/clickhouse-server:25.8
     ports: ["127.0.0.1:58123:8123", "127.0.0.1:59000:9000"]
     environment:

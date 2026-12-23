@@ -52,6 +52,13 @@ SUPERSET_BASE: Dict[str, Any] = {
     "ingest_datasets": True,
 }
 
+# The dbt recipe reads a project's artifacts; their paths exist only at runtime and are
+# added by the test (RUNTIME_BASE). Checked against acryl-datahub 1.3.1.10 (the version
+# uv.lock pins): every key below is a field of DBTCoreConfig.
+DBT_BASE: Dict[str, Any] = {
+    "target_platform": "clickhouse",
+}
+
 # The variants. "defaults" writes nothing beyond the connection.
 # Not expressible, so not here: leaving the database out of a Postgres URN
 # (the source always names it).
@@ -73,6 +80,18 @@ SUPERSET_ROWS: List[Row] = [
     ("database alias empty", {"database_alias": {"char_house": ""}}),
 ]
 
+# `convert_urns_to_lowercase` is not a field of the dbt source's config (and the config
+# accepts unknown keys silently), so there is no lowercase row. `sources_path` and
+# `run_results_paths`, which dag-tools writes into its own recipe, are left out: this job
+# produces neither file. "as dag-tools writes it" is the rest of what that recipe sets.
+DBT_ROWS: List[Row] = [
+    ("defaults", {}),
+    ("as dag-tools writes it", {"include_column_lineage": True, "infer_dbt_schemas": True}),
+    ("env DEV", {"env": "DEV"}),
+    ("platform instance", {"platform_instance": "char_inst"}),
+    ("target platform instance", {"target_platform_instance": "char_inst"}),
+]
+
 # job -> [(recipe source type, base settings, rows)]
 JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     # The ClickHouse recipe runs in this job: the same containers and the same
@@ -89,5 +108,10 @@ JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     # dashboard). dag-tools publishes nothing to Superset: only its recipe runs here.
     "superset": [
         ("superset", SUPERSET_BASE, SUPERSET_ROWS),
+    ],
+    # The dbt recipe only: ClickHouse is where the models live, and the ClickHouse recipe
+    # is not run in this job. dag-tools' dbt component runs no ingest of its own here.
+    "dbt": [
+        ("dbt", DBT_BASE, DBT_ROWS),
     ],
 }

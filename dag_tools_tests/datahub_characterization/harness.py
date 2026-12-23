@@ -181,10 +181,20 @@ def recipe_document(source_type: str, source_config: Dict[str, Any], server: str
     }
 
 
-def file_sink_document(document: Dict[str, Any], filename: Path) -> Dict[str, Any]:
-    """The same recipe writing to a local file: what it emits, before DataHub merges anything."""
-    return {**document, "run_id": document["run_id"] + "-file",
-            "sink": {"type": "file", "config": {"filename": str(filename)}}}
+def file_sink_document(document: Dict[str, Any], filename: Path,
+                       graph_server: Optional[str] = None) -> Dict[str, Any]:
+    """The same recipe writing to a local file: what it emits, before DataHub merges anything.
+
+    A source that reads the catalog while it runs (dbt's default write semantics, PATCH,
+    does) needs a graph even with a file sink: *graph_server* names it as the recipe's
+    top-level ``datahub_api``. Only a loopback server is accepted.
+    """
+    out = {**document, "run_id": document["run_id"] + "-file",
+           "sink": {"type": "file", "config": {"filename": str(filename)}}}
+    if graph_server is not None:
+        require_loopback(graph_server)
+        out["datahub_api"] = {"server": graph_server}
+    return out
 
 
 def emitted_dataset_urns(path: Path) -> List[str]:
@@ -271,6 +281,11 @@ def ingest_command(cli: Path, recipe: Path) -> List[str]:
 
 def rollback_command(cli: Path, run_id: str) -> List[str]:
     return [str(cli), "ingest", "rollback", "--run-id", run_id, "-f"]
+
+
+def hard_delete_command(cli: Path, urn_file: Path) -> List[str]:
+    """Remove the listed entities from the database: what is left after a rollback included."""
+    return [str(cli), "delete", "by-filter", "--urn-file", str(urn_file), "--hard", "-f"]
 
 
 def cli_env(server: str, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
