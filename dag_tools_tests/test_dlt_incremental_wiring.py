@@ -177,6 +177,43 @@ def test_the_dlt_pipeline_component_carries_table_config_into_the_run(tmp_path, 
     rec.assert_wired(["widgets"])
 
 
+@pytest.mark.parametrize("key,value", [("transport", "arrow"), ("window_days", 30), ("horizon_days", 5)])
+def test_the_restate_component_refuses_the_bulk_keys_naming_pipeline_table_and_key(tmp_path, key, value):
+    from dag_tools.components.restate_dlt_sync import component as restate
+
+    source_config, dest_config = _configs(tmp_path)
+    sync = restate.RestateDltSyncComponent(
+        source_config=source_config, dest_config=dest_config,
+        restate_endpoint="http://restate.invalid/ack/send",
+        pipelines={"p": {
+            "dest_schema": "raw", "sources": list(BOTH),
+            "table_config": {"widgets": {"primary_key": "id", "cursor": "id", key: value},
+                             "gadgets": {"primary_key": "id"}},
+        }},
+    )
+    with pytest.raises(ValueError) as caught:
+        sync.build_defs(None)
+    text = str(caught.value)
+    assert "'p'" in text and "widgets" in text and key in text
+
+
+def test_the_restate_component_refuses_a_snowflake_bulk_source_naming_the_way_out(tmp_path):
+    from dag_tools.components.restate_dlt_sync import component as restate
+
+    _, dest_config = _configs(tmp_path)
+    sync = restate.RestateDltSyncComponent(
+        source_config={"type": "snowflake_bulk", "database": "src_db", "schema": "sales",
+                       "credentials": {"account": "acct", "user": "u", "password": "x"}},
+        dest_config=dest_config,
+        restate_endpoint="http://restate.invalid/ack/send",
+        pipelines={"p": {"dest_schema": "raw", "sources": ["orders"]}},
+    )
+    with pytest.raises(ValueError) as caught:
+        sync.build_defs(None)
+    text = str(caught.value)
+    assert "RestateDltSyncComponent" in text and "snowflake_bulk" in text and "DltPipelineComponent" in text
+
+
 def test_the_restate_component_carries_table_config_into_the_run(tmp_path, monkeypatch):
     from dag_tools.components.restate_dlt_sync import component as restate
 

@@ -13,7 +13,7 @@ from dlt.destinations.impl.clickhouse.configuration import ClickHouseCredentials
 from dlt.destinations.impl.databricks.configuration import DatabricksCredentials
 from dlt.destinations.impl.snowflake.configuration import SnowflakeCredentials
 from dlt.sources.credentials import ConnectionStringCredentials
-from pydantic import ConfigDict, Field as PydanticField, BaseModel
+from pydantic import ConfigDict, Field as PydanticField, BaseModel, model_validator
 
 from dagster import (
     AssetKey,
@@ -145,6 +145,30 @@ class TableSpec(BaseModel):
             "older server rather than replaced by a mutation."
         ),
     )
+    transport: Optional[Literal["arrow", "unload"]] = PydanticField(
+        default=None,
+        description=(
+            "``snowflake_bulk`` sources only: how a table is read. ``arrow`` (the default) "
+            "streams Arrow batches from the cursor; ``unload`` has the warehouse write each "
+            "window as Parquet to a temporary stage and hands the files to dlt. Refused on every other source kind."
+        ),
+    )
+    window_days: Optional[int] = PydanticField(
+        default=None,
+        ge=1,
+        description=(
+            "``snowflake_bulk`` sources only: the size, in days, of each read. Needs a "
+            "date or datetime ``cursor``. Unset reads from the start in one open window."
+        ),
+    )
+    horizon_days: Optional[int] = PydanticField(
+        default=None,
+        ge=0,
+        description=(
+            "``snowflake_bulk`` sources only, with ``window_days``: rows past today plus "
+            "this many days are read in one final open-ended window instead of many empty ones."
+        ),
+    )
 
 
 def _refuse_incremental_settings(table: str, spec: "TableSpec") -> None:
@@ -232,6 +256,22 @@ def heal_exclusions(
     return off
 
 
+BULK_KEYS = ("transport", "window_days", "horizon_days")
+
+
+def refuse_bulk_keys(pipeline_key: str, table_config: Dict[str, TableSpec], kind: Any) -> None:
+    """Refuse the ``snowflake_bulk`` table keys on a source kind that does not read them."""
+    if getattr(kind, "accepts_bulk_keys", False):
+        return
+    for table, spec in table_config.items():
+        for key in BULK_KEYS:
+            if getattr(spec, key) is not None:
+                raise ValueError(
+                    f"pipeline '{pipeline_key}': table_config for '{table}' sets {key}, which only "
+                    f"a snowflake_bulk source reads; an ignored field is a trap. Remove it."
+                )
+
+
 def build_table_hints(
     table_config: Dict[str, TableSpec],
     explicit_hints: Dict[str, Any],
@@ -294,6 +334,67 @@ def build_table_hints(
     return hints
 
 
+def _names(value: Any) -> List[str]:
+    """A key given as a string or a list, as a list of names."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set)):
+        return [v for v in value if isinstance(v, str)]
+    return []
+
+
+def _cursor_column(hint: Mapping[str, Any]) -> Optional[str]:
+    """The top-level column of a table's incremental cursor, if it has one.
+
+    ``incremental`` is a dict or a ``dlt.sources.incremental``; its cursor path
+    may be dotted or a JSON path, whose first segment is the row's column.
+    """
+    inc = hint.get("incremental")
+    path = inc.get("cursor_path") if isinstance(inc, Mapping) else getattr(inc, "cursor_path", None)
+    if not isinstance(path, str) or not path:
+        return None
+    path = path[2:] if path.startswith("$.") else path.lstrip("$")
+    column = re.split(r"[.\[]", path, maxsplit=1)[0].strip("'\"")
+    return column or None
+
+
+def _refuse_select_columns_without_keys(
+    config: "DltAssetGroupConfig", *, lister_cursor_is_a_row_column: bool
+) -> None:
+    """Raise if a table's ``select_columns`` leaves out its key, merge key or cursor.
+
+    A ``modification_date`` cursor on a file source is read by the file lister,
+    not from the rows the column map sees, so it is only a column to keep when
+    ``lister_cursor_is_a_row_column`` is true (every other source kind).
+    """
+    problems: List[str] = []
+    for table, selected in config.select_columns.items():
+        if not selected:
+            continue
+        hint = config.hints.get(table) or {}
+        needed: Dict[str, str] = {}
+        for column in _names(hint.get("primary_key")):
+            needed.setdefault(column, "primary key")
+        for column in _names(hint.get("merge_key")):
+            needed.setdefault(column, "merge key")
+        cursor = _cursor_column(hint)
+        if cursor and (lister_cursor_is_a_row_column or cursor != "modification_date"):
+            needed.setdefault(cursor, "incremental cursor")
+        missing = [(c, role) for c, role in needed.items() if c not in selected]
+        if missing:
+            problems.append(
+                f"table '{table}': add {[c for c, _ in missing]} to its select_columns "
+                f"({', '.join(f'{c} is its {role}' for c, role in missing)})"
+            )
+    if problems:
+        raise ValueError(
+            f"pipeline '{config.name or '<unnamed>'}': select_columns leaves out "
+            f"columns the load needs. The column map runs before the incremental "
+            f"step and the merge, so without them the run fails or merges every "
+            f"row on a null key. " + "; ".join(problems) + "."
+        )
+
+
 class DltAssetGroupConfig(BaseModel):
     """Configuration class for generating a DLT Asset group pipeline cleanly.
 
@@ -348,6 +449,13 @@ class DltAssetGroupConfig(BaseModel):
         description=(
             "Tables with a cursor cap, look-back or window (``build_incremental_settings``). "
             "Applied at run time; empty leaves the run exactly as it was."
+        ),
+    )
+    table_specs: Dict[str, TableSpec] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Every table's ``table_config`` entry, for a source kind that reads more than the "
+            "hints carry (``snowflake_bulk``). Set from ``table_config``, not written in YAML."
         ),
     )
     select_columns: Dict[str, List[str]] = PydanticField(
@@ -452,6 +560,26 @@ class DltAssetGroupConfig(BaseModel):
         description="Fallback memory request when k8s_resource_env_prefix is set but "
                     "<PREFIX>_MEM_REQUEST is unset in the environment.",
     )
+
+    @model_validator(mode="after")
+    def _select_columns_keep_the_keys(self) -> "DltAssetGroupConfig":
+        """Refuse a ``select_columns`` that drops a column the load depends on.
+
+        The column map runs after extraction and before the incremental step
+        and the merge, so a table whose list leaves out its primary key, merge
+        key or incremental cursor either fails at its first run (cursor) or
+        loads every row with a null key and merges them into duplicates. Every
+        component, the dev loader and the runners build this model from a
+        config that already carries ``table_config`` as hints, so this is the
+        one place all of them meet and the run never starts.
+
+        The model cannot see the source kind, so a ``modification_date``
+        cursor, which a file source's lister owns, is left to
+        :func:`dag_tools.asset_wrappers.dlt_assets_parsing._refuse_lister_cursor_outside_select_columns`, which every load
+        path calls once the kind is known.
+        """
+        _refuse_select_columns_without_keys(self, lister_cursor_is_a_row_column=False)
+        return self
 
     def effective_op_tags(self) -> Dict[str, Any]:
         """Op-tags actually applied to the generated ``@multi_asset``.

@@ -136,6 +136,11 @@ def build_runnables_from_defs(
             for name, spec in raw_table_config.items()
             if name in sources
         }
+        from dag_tools.asset_wrappers.dlt_assets_factory import refuse_bulk_keys
+        from dag_tools.asset_wrappers.source_kinds import resolve_source_kind as _kind_of
+
+        refuse_bulk_keys(pipeline, specs, _kind_of(source_config))
+        attrs["table_specs"] = specs
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
         incremental = build_incremental_settings(
             specs, attrs["hints"], (attrs.get("pipeline_kwargs") or {}).get("write_disposition")
@@ -165,6 +170,7 @@ def build_runnables_from_defs(
         declared_sources=declared_sources or sources,
         reference=attrs.pop("query_callback", None),
         kind_label=resolve_source_kind(source_config).sql_refusal_label,
+        kind_note=resolve_source_kind(source_config).sql_refusal_note,
     )
 
     # Anything that is not a DltAssetGroupConfig field is component

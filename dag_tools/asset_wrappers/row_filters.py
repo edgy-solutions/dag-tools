@@ -428,6 +428,7 @@ def callback_for(
     declared_sources: Optional[List[str]] = None,
     reference: Optional[str] = None,
     kind_label: Optional[str] = None,
+    kind_note: Optional[str] = None,
 ) -> Optional[Callable]:
     """Parse a pipeline's ``row_filters`` and return its query callback.
 
@@ -453,9 +454,10 @@ def callback_for(
     if not builds_sql_query:
         field = "row_filters" if filters else "query_callback"
         if kind_label:
+            reason = kind_note or "it builds no SQL query to filter"
             raise ValueError(
                 f"pipeline '{pipeline}': {field} cannot apply to a {kind_label} source: "
-                f"it builds no SQL query to filter, so `pipelines.{pipeline}.{field}` "
+                f"{reason}, so `pipelines.{pipeline}.{field}` "
                 f"would be ignored. Remove it."
             )
         raise ValueError(
