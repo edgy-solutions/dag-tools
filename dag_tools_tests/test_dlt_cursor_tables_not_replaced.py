@@ -244,3 +244,91 @@ def test_has_cursor_is_true_only_with_an_incremental_that_names_a_column(tmp_pat
     assert _has_cursor(cursored) is True
     assert _has_cursor(bare_table) is False
     assert _has_cursor(plain) is False
+
+
+# Upgrading from the old loop. A table loaded for months under the old loop was
+# replaced on every run: the destination held one copy of the source, and each run
+# reset the stored cursor before it extracted. dlt still saved the cursor after the
+# extract, so the state those runs left behind holds the newest value. The first run
+# after the upgrade reads from that value and does not append the whole table again.
+
+def _insert(path, rows):
+    conn = sqlite3.connect(path)
+    conn.executemany("INSERT INTO items VALUES (?,?,?)", rows)
+    conn.commit()
+    conn.close()
+
+
+def _old_loop_runs(monkeypatch, selects, tmp_path, path, config):
+    """Three runs with the loop as it was: every table that appends is replaced."""
+    with monkeypatch.context() as old:
+        old.setattr(parsing, "_has_cursor", lambda resource: False)
+        _run_local(tmp_path, path, config)
+        _run_local(tmp_path, path, config)
+        _insert(path, [(4, "d", "2024-05-04")])
+        before = len(selects)
+        runnable = _run_local(tmp_path, path, config)
+    assert runnable.source.resources["items"].write_disposition == "replace"
+    statement, parameters = _second_run_select(selects, before)
+    assert _bound(parameters) == []
+    assert _ids(tmp_path) == [1, 2, 3, 4]
+
+
+def _first_run_after_upgrade(selects, tmp_path, path, config):
+    _insert(path, [(5, "e", "2024-05-05")])
+    before = len(selects)
+    runnable = _run_local(tmp_path, path, config)
+    return runnable, _second_run_select(selects, before)
+
+
+def test_the_first_run_after_upgrading_reads_from_the_cursor_the_old_runs_saved(tmp_path, selects, monkeypatch):
+    config = _group({"items": TableSpec(primary_key="id", cursor="d")})
+    path = _source_db(tmp_path)
+    _old_loop_runs(monkeypatch, selects, tmp_path, path, config)
+    runnable, (statement, parameters) = _first_run_after_upgrade(selects, tmp_path, path, config)
+    assert runnable.source.resources["items"].write_disposition == "append"
+    assert "WHERE" in statement.upper()
+    assert _bound(parameters) == ["2024-05-04"]
+    assert _ids(tmp_path) == [1, 2, 3, 4, 5]
+
+
+def test_the_first_run_after_upgrading_on_a_new_worker_reads_the_cursor_from_the_destination(tmp_path, selects, monkeypatch):
+    import shutil
+
+    config = _group({"items": TableSpec(primary_key="id", cursor="d")})
+    path = _source_db(tmp_path)
+    _old_loop_runs(monkeypatch, selects, tmp_path, path, config)
+    shutil.rmtree(tmp_path / "dlt_home" / "pipelines")
+    runnable, (statement, parameters) = _first_run_after_upgrade(selects, tmp_path, path, config)
+    assert runnable.source.resources["items"].write_disposition == "append"
+    assert "WHERE" in statement.upper()
+    assert _bound(parameters) == ["2024-05-04"]
+    assert _ids(tmp_path) == [1, 2, 3, 4, 5]
+
+
+def test_the_first_run_after_upgrading_a_window_table_reloads_only_the_window(tmp_path, selects, monkeypatch):
+    config = _group({"items": TableSpec(primary_key="id", cursor="d", load="window", lookback_days=1)})
+    path = _source_db(tmp_path)
+    _old_loop_runs(monkeypatch, selects, tmp_path, path, config)
+    runnable, (statement, parameters) = _first_run_after_upgrade(selects, tmp_path, path, config)
+    assert "WHERE" in statement.upper()
+    assert _bound(parameters) == ["2024-05-03"]
+    assert _ids(tmp_path) == [1, 2, 3, 4, 5]
+
+
+def test_control_without_the_stored_cursor_the_first_run_after_upgrading_appends_a_second_copy(tmp_path, selects, monkeypatch):
+    """What the changelog tells an operator to avoid: the stored cursor is gone."""
+    import shutil
+
+    config = _group({"items": TableSpec(primary_key="id", cursor="d")})
+    path = _source_db(tmp_path)
+    _old_loop_runs(monkeypatch, selects, tmp_path, path, config)
+    shutil.rmtree(tmp_path / "dlt_home" / "pipelines")
+    con = duckdb.connect((tmp_path / "w.duckdb").as_posix())
+    try:
+        con.execute("DROP TABLE raw._dlt_pipeline_state")
+    finally:
+        con.close()
+    runnable, (statement, parameters) = _first_run_after_upgrade(selects, tmp_path, path, config)
+    assert _bound(parameters) == []
+    assert _ids(tmp_path) == [1, 1, 2, 2, 3, 3, 4, 4, 5]

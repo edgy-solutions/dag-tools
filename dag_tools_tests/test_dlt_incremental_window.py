@@ -282,11 +282,15 @@ class Harness:
         self.pipeline = self.new_pipeline("pd")
 
     def set_specs(self, specs: Dict[str, TableSpec]) -> None:
-        """Hints and settings as the components build them; a capped table merges."""
+        """Hints and settings as the components build them.
+
+        A capped or look-back table merges when it has no window, because both
+        re-read rows and an appending table is refused at load.
+        """
         self.specs = specs
         hints = build_table_hints(specs, {})
         for table, spec in specs.items():
-            if spec.cursor_cap and spec.load != "window":
+            if (spec.cursor_cap or spec.lookback_days) and spec.load != "window":
                 hints[table]["write_disposition"] = "merge"
         self.hints = hints
         self.settings = build_incremental_settings(specs, hints)
@@ -641,13 +645,19 @@ def _count(h: Harness) -> int:
         return client.execute_sql("select count(*) from ds.ev")[0][0]
 
 
+def _read_on_last_run(h: Harness) -> int:
+    """Rows the last run extracted, which is what the look-back re-read."""
+    return h.pipeline.last_trace.last_normalize_info.row_counts["ev"]
+
+
 def test_lookback_rereads_rows_on_a_datetime_cursor(tmp_path):
     spec = TableSpec(primary_key="id", cursor="ts", lookback_days=1)
     h = Harness(tmp_path, {"ev": spec}, _rows()[:3])
     h.run()
     h.run()
-    # Appended again, never merged: rows in the last day (May 2 and 3) are read twice.
-    assert _count(h) == 3 + 2
+    # Rows in the last day (May 2 and 3) are read again and merged on the key.
+    assert _read_on_last_run(h) == 2
+    assert _count(h) == 3
 
 
 def test_lookback_rereads_rows_on_a_date_cursor(tmp_path):
@@ -655,7 +665,8 @@ def test_lookback_rereads_rows_on_a_date_cursor(tmp_path):
     h = Harness(tmp_path, {"ev": spec}, _rows()[:3])
     h.run()
     h.run()
-    assert _count(h) == 3 + 2
+    assert _read_on_last_run(h) == 2
+    assert _count(h) == 3
 
 
 def test_lookback_on_an_integer_cursor_is_refused_naming_table_and_column(tmp_path):
@@ -686,25 +697,37 @@ def test_a_whole_float_look_back_on_a_date_column_is_accepted(tmp_path):
     h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="d", lookback_days=1.0)}, _rows()[:3])
     h.run()
     h.run()
-    assert _count(h) == 3 + 2
+    assert _read_on_last_run(h) == 2
+    assert _count(h) == 3
 
 
 def test_a_fractional_look_back_on_a_datetime_column_is_accepted(tmp_path):
     h = Harness(tmp_path, {"ev": TableSpec(primary_key="id", cursor="ts", lookback_days=1.5)}, _rows()[:3])
     h.run()
     h.run()
-    assert _count(h) == 3 + 2  # the start is May 1 12:00, so May 2 and 3 are read again
+    assert _read_on_last_run(h) == 2  # the start is May 1 12:00, so May 2 and 3 are read again
+    assert _count(h) == 3
 
 
-@pytest.mark.parametrize("kwargs,hints,pipeline_wd", [
-    ({}, {}, None),
-    ({}, {"t": {"write_disposition": "append"}}, "merge"),
-    ({}, {}, "append"),
+REREADS = [({"cursor_cap": "now"}, "cursor_cap"), ({"lookback_days": 1}, "lookback_days")]
+
+
+@pytest.mark.parametrize("setting,key", REREADS, ids=["cursor_cap", "lookback_days"])
+@pytest.mark.parametrize("hints,pipeline_wd", [
+    ({}, None),
+    ({"t": {"write_disposition": "append"}}, "merge"),
+    ({}, "append"),
 ])
-def test_cursor_cap_on_an_appending_table_is_refused(kwargs, hints, pipeline_wd):
-    specs = {"t": TableSpec(primary_key="id", cursor="ts", cursor_cap="now", **kwargs)}
-    with pytest.raises(ValueError, match=r"'t'.*cursor_cap.*merge.*load: window"):
+def test_a_setting_that_rereads_rows_on_an_appending_table_is_refused(setting, key, hints, pipeline_wd):
+    specs = {"t": TableSpec(primary_key="id", cursor="ts", **setting)}
+    with pytest.raises(ValueError, match=rf"'t'.*{key}.*loaded twice.*merge.*load: window"):
         build_incremental_settings(specs, hints, pipeline_wd)
+
+
+def test_the_cap_and_a_look_back_together_on_an_appending_table_are_refused():
+    specs = {"t": TableSpec(primary_key="id", cursor="ts", cursor_cap="now", lookback_days=1)}
+    with pytest.raises(ValueError, match=r"'t'.*cursor_cap.*merge.*load: window"):
+        build_incremental_settings(specs, {}, None)
 
 
 @pytest.mark.parametrize("hints,pipeline_wd,load", [
@@ -713,8 +736,9 @@ def test_cursor_cap_on_an_appending_table_is_refused(kwargs, hints, pipeline_wd)
     ({}, "merge", None),
     ({}, None, "window"),
 ])
-def test_cursor_cap_is_accepted_with_a_merge_or_a_window(hints, pipeline_wd, load):
-    specs = {"t": TableSpec(primary_key="id", cursor="ts", cursor_cap="now", load=load)}
+@pytest.mark.parametrize("setting,key", REREADS, ids=["cursor_cap", "lookback_days"])
+def test_a_setting_that_rereads_rows_is_accepted_with_a_merge_or_a_window(setting, key, hints, pipeline_wd, load):
+    specs = {"t": TableSpec(primary_key="id", cursor="ts", load=load, **setting)}
     assert "t" in build_incremental_settings(specs, hints, pipeline_wd)
 
 
