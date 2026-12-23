@@ -53,6 +53,22 @@ Not verified by anyone against a real server: the window delete in both styles o
 - Tests and CI only: the DataHub characterization gains a `dbt` job. dag-tools' dbt component runs without `datahub_config` (plain `dbt build`, no ingest of its own) beside the lineage component, so the baseline is what the sensor alone publishes for dbt assets on ClickHouse; DataHub's own `dbt` recipe then runs against that project's manifest and catalog, one row per setting, each rolled back. No signature, export or default changed; no URN or publication code changed.
 - Tests and docs only: `test_broker_env_gap.py` records that with `DatahubLineageComponent`'s `env:` set, the catalog's URN takes that environment while the broker's `physical_urn_for` still derives PROD (the ADR-0002 gap). The `env` row in `docs/arch/components/datahub-lineage.md` says so. No signature, export or default changed; no URN code changed.
 
+### Changed
+
+- **`select_columns` now narrows the source SELECT for SQL source kinds.** Before, every column was read and moved
+  and the map after extraction dropped the unwanted ones. A query adapter now limits the SELECT list to exactly the
+  `select_columns` of that table; the reflected table is left whole, so the schema dlt builds and the loaded rows are
+  as before, and the map after extraction still runs. A row-filter or user query callback runs after the narrowing and
+  may filter on a column that is not selected; it is called as dlt calls it, with four arguments and again with two
+  when the first call itself is refused, so any callback dlt accepts still works. A name in `select_columns` the table lacks is ignored, as before; if
+  none exist the query stays whole. No signature, export or default changed.
+  Known limits: tables an MSSQL source loads through change tracking use their own generators that never see a query
+  adapter, so they stay on the map alone; non-SQL source kinds are untouched. Two existing behaviours are not altered:
+  a table whose incremental cursor is not in `select_columns` fails on its first run with `IncrementalCursorPathMissing`
+  (the map removes the cursor before the incremental step), and a merge whose key is not in `select_columns` does not
+  deduplicate. Tested on SQLite and DuckDB only. Not verified by anyone against a real Oracle, MSSQL or Snowflake
+  server.
+
 ## 0.26.0 — 2026-12-20
 
 Cut at `d120de6`, the merge of #247. It carries everything merged since `v0.25.3`: #229, #243, #246 and #247.

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import dlt
+from dlt.common.utils import is_typeerror_due_to_wrong_call
 from dlt.extract.source import DltSource
 from dlt.pipeline.pipeline import Pipeline
 from dagster import (
@@ -340,6 +341,43 @@ def _has_cursor(resource: Any) -> bool:
     return bool(getattr(inner, "cursor_path", None))
 
 
+def _make_select_pushdown_adapter(
+    config: DltAssetGroupConfig,
+    inner: Optional[Callable],
+) -> Callable:
+    """A dlt ``query_adapter_callback`` that narrows the SELECT list.
+
+    The statement then names exactly the columns in ``select_columns``. The table is left whole, so the schema dlt builds from it is unchanged;
+    and the map applied after extraction stays, so the loaded rows are what
+    that map alone would give. Row filters may therefore still name a column
+    that is not selected, since a WHERE does not need it in the SELECT list.
+
+    ``inner`` (the row-filter / user query callback) runs on the narrowed
+    query, called as dlt calls a query callback: with four arguments, and
+    again with two when that raises a ``TypeError`` that names the callback's
+    own call. A name in ``select_columns`` that the table lacks is ignored, as
+    the map ignores it; if none of the selected names exist the query is left
+    whole.
+    """
+
+    def adapter(query: Any, table: Any, incremental: Any, engine: Any) -> Any:
+        selected = config.select_columns.get(table.name)
+        if selected:
+            columns = [c for c in table.columns if c.name in set(selected)]
+            if columns:
+                query = query.with_only_columns(*columns)
+        if inner is None:
+            return query
+        try:
+            return inner(query, table, incremental, engine)
+        except TypeError as error:
+            if not is_typeerror_due_to_wrong_call(error, inner):
+                raise
+            return inner(query, table)
+
+    return adapter
+
+
 def build_dlt_source(
     base: Dict[str, Any],
     database: str,
@@ -412,6 +450,10 @@ def build_dlt_source(
         source = filesystem_source()
     else:
         func = sql_ct_database if "mssql" in base["creds"].drivername else sql_database
+        # Push select_columns down to the SELECT list; the map below still
+        # runs, so only the read narrows.
+        if config.select_columns:
+            query_callback = _make_select_pushdown_adapter(config, query_callback)
         extra_kwargs: Dict[str, Any] = {}
         if config.incremental_settings:
             refuse_window_delete_elsewhere(config.incremental_settings, dest_driver)
