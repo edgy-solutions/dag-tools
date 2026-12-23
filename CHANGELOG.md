@@ -37,6 +37,7 @@ Not verified by anyone against a real server: the window delete in both styles o
 ### Added
 
 - Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
+- Tests and docs only: `test_broker_env_gap.py` records that with `DatahubLineageComponent`'s `env:` set, the catalog's URN takes that environment while the broker's `physical_urn_for` still derives PROD (the ADR-0002 gap). The `env` row in `docs/arch/components/datahub-lineage.md` says so. No signature, export or default changed; no URN code changed.
 
 ## 0.26.0 — 2026-12-20
 
