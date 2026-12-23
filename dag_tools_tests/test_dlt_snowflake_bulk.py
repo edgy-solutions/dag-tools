@@ -5,6 +5,7 @@ records every statement. The tables, columns and credentials are synthetic.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
@@ -334,6 +335,10 @@ REFUSALS = [
      ["'p'", "orders", "horizon_days", "window_days"]),
     ("initial_value", pipeline_attrs({**CURSOR, "initial_value": "2020-01-01"}),
      ["'p'", "orders", "initial_value"]),
+    ("table_named_twice", {"sources": ["orders", "orders"], "table_config": {"orders": CURSOR}},
+     ["'p'", "orders", "twice"]),
+    ("ingest_runs", pipeline_attrs(CURSOR, ingest_runs=True),
+     ["'p'", "ingest_runs", "snowflake_bulk"]),
 ]
 
 
@@ -371,6 +376,16 @@ def test_a_non_date_cursor_with_window_days_fails_the_run_naming_table_and_colum
     world.cursor_column = "id"
     text = failure(tmp_path, pipeline_attrs({"primary_key": "id", "cursor": "id", "window_days": 3}))
     assert "orders" in text and "'id'" in text and "window_days" in text
+    assert all(c.closed for c in world.connections)
+
+
+def test_cursor_cap_on_a_whole_number_cursor_fails_the_run_naming_table_and_column(
+    tmp_path: Path, world: World
+) -> None:
+    world.cursor_index = 0
+    world.cursor_column = "id"
+    text = failure(tmp_path, pipeline_attrs({"primary_key": "id", "cursor": "id", "cursor_cap": "now"}, **MERGE))
+    assert "orders" in text and "'id'" in text and "cursor_cap" in text
     assert all(c.closed for c in world.connections)
 
 
@@ -447,6 +462,26 @@ def test_a_second_run_reads_only_from_the_stored_cursor_minus_the_lookback(
     assert stored_cursor(unit) == date(2020, 4, 1)
 
 
+def test_a_cursor_table_without_a_write_disposition_merges_and_keeps_the_first_runs_rows(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs(CURSOR)
+    run(tmp_path, attrs)
+    world.rows = ROWS + [(7, "g", date(2020, 4, 1))]
+    run(tmp_path, attrs)
+    assert query(tmp_path, "select id from raw.orders order by id") == [(i,) for i in range(1, 8)]
+
+
+def test_the_stored_cursor_never_moves_back_when_the_source_maximum_falls_below_it(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs({**CURSOR, "lookback_days": 30}, **MERGE)
+    run(tmp_path, attrs)
+    world.rows = ROWS[:4]  # the newest rows are gone; the read still reaches back into the rest
+    unit = run(tmp_path, attrs)
+    assert stored_cursor(unit) == date(2020, 3, 10)
+
+
 def test_the_cursor_cap_keeps_a_future_dated_row_from_hiding_later_rows(tmp_path: Path, world: World) -> None:
     today = datetime.now(timezone.utc).date()
     world.rows = [(1, "a", today - timedelta(days=3)), (2, "future", today + timedelta(days=30))]
@@ -503,6 +538,48 @@ def test_a_failure_while_reading_closes_the_connection(tmp_path: Path, world: Wo
     assert world.connections and all(c.closed for c in world.connections)
 
 
+# ----------------------------------------------------------------------------- pipeline settings
+
+
+def test_limit_caps_the_batches_a_bulk_pipeline_loads(tmp_path: Path, world: World) -> None:
+    run(tmp_path, pipeline_attrs(CURSOR, limit=1, **MERGE))
+    assert query(tmp_path, "select count(*) from raw.orders") == [(2,)]  # one batch of two rows
+
+
+def test_add_timestamp_stamps_each_row_of_a_bulk_pipeline(tmp_path: Path, world: World) -> None:
+    run(tmp_path, pipeline_attrs(CURSOR, add_timestamp=True, **MERGE))
+    assert query(tmp_path, "select count(*) from raw.orders where _updated_at is not null") == [(6,)]
+
+
+@pytest.mark.parametrize("driver,expected", [("filesystem", "parquet"), ("databricks", "parquet"), ("duckdb", None)])
+def test_the_default_file_format_is_parquet_for_filesystem_and_databricks_only(
+    monkeypatch: pytest.MonkeyPatch, driver: str, expected: Optional[str]
+) -> None:
+    from types import SimpleNamespace
+
+    seen: List[Dict[str, Any]] = []
+
+    def capture(mapping: Any, dest: Any, config: Any, kwargs: Dict[str, Any], **k: Any) -> List[Any]:
+        seen.append(dict(kwargs))
+        return []
+
+    monkeypatch.setattr(dlt_assets_parsing, "_units_from_mapping", capture)
+    config = SimpleNamespace(name="p", pipeline_kwargs={}, incremental_settings={}, table_specs={})
+    bulk.SnowflakeBulkKind().prepare_units(["orders"], source_config(), {"drivername": driver}, config)
+    assert seen == [{"loader_file_format": expected} if expected else {}]
+    config.pipeline_kwargs = {"loader_file_format": "jsonl"}
+    bulk.SnowflakeBulkKind().prepare_units(["orders"], source_config(), {"drivername": driver}, config)
+    assert seen[-1] == {"loader_file_format": "jsonl"}
+
+
+def test_window_delete_is_refused_for_a_bulk_pipeline_on_a_destination_that_is_not_clickhouse(
+    tmp_path: Path, world: World
+) -> None:
+    attrs = pipeline_attrs({**CURSOR, "load": "window", "window_delete": "mutation"})
+    text = failure(tmp_path, attrs, build_only=True)
+    assert "orders" in text and "window_delete" in text and "ClickHouse" in text and "duckdb" in text
+
+
 # ----------------------------------------------------------------------------- state and drop
 
 
@@ -550,6 +627,23 @@ def test_the_destination_naming_rule_is_applied_to_each_table() -> None:
     assert source.resources["orders"].table_name == "src_db__sales__orders"
     base["dest"] = {"driver": "duckdb"}
     assert bulk.build_bulk_source(base, SimpleNamespace()).resources["orders"].table_name == "orders"
+
+
+def test_a_cursor_table_with_no_write_disposition_anywhere_defaults_to_merge_and_a_plain_table_to_replace() -> None:
+    from types import SimpleNamespace
+
+    from dag_tools.asset_wrappers.dlt_assets_factory import TableSpec
+
+    base = {
+        "tables": ["orders", "codes"],
+        "source": {"orders": ["src_db", "sales", "orders"], "codes": ["src_db", "sales", "codes"]},
+        "creds": SimpleNamespace(drivername="snowflake_bulk", database="src_db", schema="sales"),
+        "source_config": source_config(), "dest": {"driver": "duckdb"},
+    }
+    config = SimpleNamespace(table_specs={"orders": TableSpec(primary_key="id", cursor="day")})
+    source = bulk.build_bulk_source(base, config)
+    assert source.resources["orders"].compute_table_schema()["write_disposition"] == "merge"
+    assert source.resources["codes"].compute_table_schema()["write_disposition"] == "replace"
 
 
 def test_the_component_materializes_the_table_through_dagster(
@@ -720,6 +814,60 @@ def test_the_unloaded_columns_follow_the_stored_table_and_a_new_column_goes_last
     cols = [c[0] for c in duck_columns(tmp_path / "out.duckdb") if not c[0].startswith("_dlt")]
     assert cols == ["id", "note", "day", "qty"]
     assert query(tmp_path, "select id, qty from raw.orders where id = 6") == [(6, 50)]
+
+
+def test_the_last_file_need_not_hold_the_maximum_for_the_stored_cursor_to_be_right(
+    tmp_path: Path, world: World
+) -> None:
+    world.rows = list(reversed(ROWS))  # the first file now holds the newest rows
+    unit = run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    assert len(world.stages[next(iter(world.stages))]) == 3
+    assert stored_cursor(unit) == date(2020, 3, 10)
+
+
+def test_stored_dlt_columns_are_neither_selected_nor_reordered_by_an_unload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    # a table first loaded with the normalizer on carries _dlt_ columns in its stored schema
+    monkeypatch.setenv("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID", "true")
+    unit = run(tmp_path, pipeline_attrs(CURSOR, **MERGE))
+    monkeypatch.delenv("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID")
+    stored = unit.pipeline.default_schema.tables["orders"]["columns"]
+    assert any(n.startswith("_dlt_") for n in stored)
+    world.calls.clear()
+    # DuckDB then refuses the file, which has no value for its NOT NULL _dlt_load_id; what
+    # this test pins is what the unload selects, which happens before that.
+    with contextlib.suppress(Exception):
+        run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    assert re.findall(r'AS "([^"]+)"', world.statements("COPY")[0]) == ["id", "note", "day"]
+
+
+@pytest.mark.parametrize("planned", [D("amount", "FIXED", 14, 2), D("amount", "FIXED", 12, 3)])
+def test_a_decimal_whose_precision_or_scale_differs_from_the_stored_one_is_refused(planned: D) -> None:
+    from dag_tools.asset_wrappers.snowflake_plan import plan_columns
+    from dlt.common.normalizers.naming.snake_case import NamingConvention
+
+    stored = {"amount": {"name": "amount", "data_type": "decimal", "precision": 12, "scale": 2}}
+    columns = plan_columns([planned], NamingConvention())
+    with pytest.raises(ValueError) as caught:
+        bulk.check_stored_types("orders", columns, stored)
+    assert "orders" in str(caught.value) and "'amount'" in str(caught.value) and "decimal(12,2)" in str(caught.value)
+    same = plan_columns([D("amount", "FIXED", 12, 2)], NamingConvention())
+    bulk.check_stored_types("orders", same, stored)  # the same type passes
+
+
+def test_outside_a_dlt_source_there_are_no_stored_columns() -> None:
+    assert bulk._stored_columns("orders", None) == {}
+
+
+def test_an_unexpected_error_while_reading_the_stored_schema_is_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    def broken() -> Any:
+        raise RuntimeError("schema read broke")
+
+    monkeypatch.setattr(bulk.dlt.current, "source_schema", broken)
+    assert "schema read broke" in failure(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
 
 
 def test_a_column_the_source_lost_is_unloaded_as_a_typed_null_in_its_stored_place(

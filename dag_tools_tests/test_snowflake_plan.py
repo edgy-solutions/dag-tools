@@ -32,9 +32,14 @@ NOW = datetime(2026, 6, 10, 12, 0, tzinfo=timezone.utc)
 
 TYPE_ROWS = [
     (D("a", "FIXED", 2, 0), pa.int8(), {"data_type": "bigint", "precision": 8}),
+    (D("a", "FIXED", 3, 0), pa.int16(), {"data_type": "bigint", "precision": 16}),
     (D("a", "FIXED", 4, 0), pa.int16(), {"data_type": "bigint", "precision": 16}),
+    (D("a", "FIXED", 5, 0), pa.int32(), {"data_type": "bigint", "precision": 32}),
     (D("a", "FIXED", 9, 0), pa.int32(), {"data_type": "bigint", "precision": 32}),
+    (D("a", "FIXED", 10, 0), pa.int64(), {"data_type": "bigint"}),
     (D("a", "FIXED", 18, 0), pa.int64(), {"data_type": "bigint"}),
+    (D("a", "FIXED", 19, 0), pa.decimal128(19, 0), {"data_type": "decimal", "precision": 19, "scale": 0}),
+    (D("a", "FIXED", 38, 0), pa.decimal128(38, 0), {"data_type": "decimal", "precision": 38, "scale": 0}),
     (D("a", "FIXED", 30, 0), pa.decimal128(30, 0), {"data_type": "decimal", "precision": 30, "scale": 0}),
     (D("a", "FIXED", 12, 3), pa.decimal128(12, 3), {"data_type": "decimal", "precision": 12, "scale": 3}),
     (D("a", "FIXED", 50, 5), pa.decimal256(50, 5), {"data_type": "decimal", "precision": 50, "scale": 5}),
@@ -182,6 +187,15 @@ def test_a_horizon_cuts_the_closed_windows_and_a_far_future_row_is_not_dropped()
     assert w[-1].lo == w[-2].hi  # contiguous: nothing between the last closed and the open
 
 
+def test_a_horizon_past_the_source_maximum_makes_no_window_that_starts_after_it():
+    top = date(2026, 6, 12)
+    w = plan_windows(None, date(2026, 6, 1), top, NOW, window_days=5, horizon_days=100)
+    assert w == [Window(date(2026, 6, 1), date(2026, 6, 6)),
+                 Window(date(2026, 6, 6), date(2026, 6, 11)),
+                 Window(date(2026, 6, 11), None)]
+    assert all(x.lo <= top for x in w)
+
+
 def test_windows_are_contiguous_and_cover_the_max():
     w = plan_windows(None, D1, D10, NOW, window_days=3)
     assert w[0].lo == D1
@@ -265,6 +279,15 @@ def test_unload_sql_reorders_appends_new_columns_and_types_a_missing_one_as_null
     assert params == {"lo": D1}
 
 
+@pytest.mark.parametrize("precision,digits", [(8, 3), (16, 5), (32, 10), (None, 19)])
+def test_a_lost_integer_column_is_unloaded_as_a_typed_null_at_its_stored_width(precision, digits):
+    hint = {"name": "gone", "data_type": "bigint"}
+    if precision:
+        hint["precision"] = precision
+    sql, _ = unload_sql("st", "DB", "SC", "T", COLS, None, None, order=["gone", "id"], stored={"gone": hint})
+    assert f'CAST(NULL AS NUMBER({digits},0)) AS "gone"' in sql
+
+
 def test_a_missing_column_without_a_stored_type_is_refused():
     with pytest.raises(PlanError, match="'gone'"):
         unload_sql("st", "DB", "SC", "T", COLS, None, None, order=["gone"])
@@ -297,3 +320,5 @@ def test_footer_accepts_the_plan_and_refuses_reorder_and_retype(tmp_path):
         check_footer(pq.read_schema(p), plan)
     with pytest.raises(PlanError, match="file ends at column 3; expected 'doc'"):
         check_footer(plan.remove(3), plan)
+    with pytest.raises(PlanError, match="column 4 'extra' is not in the plan"):
+        check_footer(plan.append(pa.field("extra", pa.int32())), plan)
