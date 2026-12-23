@@ -147,8 +147,8 @@ class TableSpec(BaseModel):
         default=None,
         description=(
             "``snowflake_bulk`` sources only: how a table is read. ``arrow`` (the default) "
-            "streams Arrow batches from the cursor; ``unload`` is not built yet and is "
-            "refused. Refused on every other source kind."
+            "streams Arrow batches from the cursor; ``unload`` has the warehouse write each "
+            "window as Parquet to a temporary stage and hands the files to dlt. Refused on every other source kind."
         ),
     )
     window_days: Optional[int] = PydanticField(

@@ -26,7 +26,8 @@ it back are named.
 - **Defaults:** none changed. Without the incremental keys a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
   (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
-  refuses.
+  refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
+  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
 
 ### Added: incremental settings on SQL tables
 

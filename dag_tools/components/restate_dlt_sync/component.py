@@ -27,7 +27,8 @@ from dagster.components.resolved.model import Model
 from dagster_dlt import DagsterDltResource  # noqa: F401  (re-exported by consumers)
 from ..dlt_resource import dlt_resources
 from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
-from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig
+from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig, refuse_bulk_keys
+from dag_tools.asset_wrappers.source_kinds import resolve_source_kind
 
 from .config import ControlTableSpec, MeiTableSpec, TableSpec
 from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
@@ -419,6 +420,14 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
         generated_jobs: List[Any] = []
         generated_sensors: List[Any] = []
 
+        kind = resolve_source_kind(self.source_config)
+        if getattr(kind, "accepts_bulk_keys", False):
+            raise ValueError(
+                f"RestateDltSyncComponent does not support the {self.source_config.get('type')!r} "
+                f"source kind: its double-write path has "
+                f"never run on bulk reads, so it is refused rather than half wired. Use DltPipelineComponent."
+            )
+
         for pipeline_key, pipeline_attrs in self.pipelines.items():
 
             pipeline_attrs = dict(pipeline_attrs)
@@ -438,6 +447,7 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
                 name: TableSpec.model_validate(spec)
                 for name, spec in raw_table_config.items()
             }
+            refuse_bulk_keys(pipeline_key, table_config, kind)
             unknown_tables = sorted(set(table_config) - set(sources))
             if unknown_tables:
                 raise ValueError(

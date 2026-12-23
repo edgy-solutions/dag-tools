@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import dlt
+from dlt.extract.exceptions import CurrentSourceNotAvailable, CurrentSourceSchemaNotAvailable
 from dlt.normalize.configuration import ItemsNormalizerConfiguration
 import pyarrow as pa
 from dagster import AssetKey, AssetSpec
@@ -231,7 +232,8 @@ def _stored_columns(table: str, fallback_naming: Any) -> Dict[str, Dict[str, Any
         name = resource.table_name if isinstance(resource.table_name, str) else None
         name = name or schema.naming.normalize_table_identifier(table)
         found = (schema.tables.get(name) or {}).get("columns") or {}
-    except Exception:
+    except (CurrentSourceNotAvailable, CurrentSourceSchemaNotAvailable):
+        # Outside a dlt source there is no stored schema to protect; anything else is a bug and surfaces.
         return {}
     return {n: dict(h) for n, h in found.items() if h.get("data_type") and not n.startswith("_dlt_")}
 
@@ -406,15 +408,11 @@ def _read(
 
 
 def _hint_for(hints: Mapping[str, Any], table: str) -> Dict[str, Any]:
-    found = hints.get(table)
-    if found is None:
-        found = hints.get(table.lower())
-    return dict(found or {})
+    return dict(hints.get(table) or {})
 
 
 def _by_table(mapping: Mapping[str, Any], table: str) -> Any:
-    found = mapping.get(table)
-    return found if found is not None else mapping.get(table.lower())
+    return mapping.get(table)
 
 
 def build_bulk_source(base: Dict[str, Any], config: Any) -> Any:
