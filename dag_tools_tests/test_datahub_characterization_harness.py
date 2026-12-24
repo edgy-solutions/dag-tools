@@ -422,6 +422,34 @@ def test_urn_list_reads_datahub_inputs_in_any_wrapper():
     assert h.urn_list({"x": a}) == []
 
 
+def test_clickhouse_project_defs_build_without_a_server(tmp_path, monkeypatch):
+    """The clickhouse job's defs: two assets on the SQL IO manager resource and the one
+    lineage sensor. Built from `_clickhouse_defs`, which contacts nothing."""
+    from dagster import AssetKey
+    from dagster.components import build_component_defs
+
+    from dag_tools.io_managers.sql import ConfigurableSQLIOManager
+    from dag_tools_tests.test_datahub_characterization import _clickhouse_defs
+
+    defs_dir = _clickhouse_defs(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        defs = build_component_defs(defs_dir)
+    except TypeError as exc:
+        # Matched on the error, not a version: on the compat-floor Dagster the
+        # loader adds a default to the lineage component's default_factory list
+        # fields and pydantic refuses the pair, so its component.yaml does not load.
+        if "cannot specify both default and default_factory" not in str(exc):
+            raise
+        pytest.skip(f"this Dagster cannot load the lineage component from YAML: {exc}")
+    keys = set(defs.resolve_asset_graph().get_all_asset_keys())
+    assert AssetKey(["char_wh", "yard_tallies"]) in keys
+    assert AssetKey(["char_wh", "berth", "Moorings"]) in keys
+    resource = (defs.resources or {})["char_sql"]
+    assert isinstance(resource, ConfigurableSQLIOManager)
+    assert resource.config.protocol == "clickhousedb"
+    assert len(list(defs.sensors or [])) == 1
+
 
 # --- the recipe-key check ------------------------------------------------------------
 # `_check_recipe_keys` runs in the live job only, against the recipe venv. These tests point
