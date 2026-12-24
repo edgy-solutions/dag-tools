@@ -143,8 +143,9 @@ existing changes; every addition is listed in the Summary above.
   an explicit empty primary key overrides the index ClickHouse derives from `ORDER BY`. From 1.32.0 dlt leaves out
   the clause, so ClickHouse uses the sort key as the primary key. This matters for a `ReplacingMergeTree` table
   whose dedup is keyed on the sort key; it does not change dedup itself, which follows `ORDER BY`. The table option
-  that uses the engine comes in a later change. Until then, tables whose rows get updated should use the merge load
-  (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
+  that uses the engine is `engine: replacing_merge_tree` with `version`, in the ClickHouse entry above; it takes the
+  append load. Tables whose rows get updated can instead use the merge load (`write_disposition: merge` with a
+  primary key) on another engine. The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
   floor); nothing ran against a real ClickHouse server.
 
 - **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
