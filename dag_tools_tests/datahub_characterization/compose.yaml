@@ -34,8 +34,25 @@ services:
       timeout: 5s
       retries: 80
 
+  # The S3-compatible server for the s3 job is SeaweedFS. It is NOT MinIO. One process
+  # serves the S3 API on 8333 with the one identity in the fixture; `-ip.bind` makes it
+  # answer on the container's published port.
+  seaweedfs:
+    profiles: ["s3"]
+    image: chrislusf/seaweedfs:4.58
+    command: ["server", "-dir=/data", "-ip.bind=0.0.0.0", "-s3", "-s3.port=8333",
+              "-s3.config=/etc/seaweedfs/s3.json"]
+    ports: ["127.0.0.1:58333:8333"]
+    volumes:
+      - ./fixtures/seaweedfs_s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8333/healthz >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
   clickhouse:
-    profiles: ["postgres", "mssql", "superset", "dbt"]
+    profiles: ["postgres", "mssql", "superset", "dbt", "s3", "clickhouse"]
     image: clickhouse/clickhouse-server:25.8
     ports: ["127.0.0.1:58123:8123", "127.0.0.1:59000:9000"]
     environment:
