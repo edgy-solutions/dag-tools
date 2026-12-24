@@ -134,6 +134,7 @@ def build_runnables_from_defs(
         from dag_tools.asset_wrappers.clickhouse_options import (
             check_clickhouse_blocks,
             collect_clickhouse_options,
+            refuse_replacing_merge_tree_loads,
         )
 
         in_sources = {n: s for n, s in raw_table_config.items() if n in sources}
@@ -158,6 +159,13 @@ def build_runnables_from_defs(
         )
         if clickhouse_options:
             attrs["clickhouse_options"] = clickhouse_options
+        from dag_tools.asset_wrappers.source_kinds import LEGACY as _LEGACY
+
+        refuse_replacing_merge_tree_loads(
+            pipeline, clickhouse_options, attrs["hints"],
+            (attrs.get("pipeline_kwargs") or {}).get("write_disposition"),
+            _kind_of(source_config) is _LEGACY and source_config.get("drivername") != "filesystem",
+        )
 
     # row_filters reach the source through the query callback, exactly as in
     # the component. Resolved by the SAME function, so a local run is
