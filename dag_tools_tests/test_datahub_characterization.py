@@ -35,6 +35,9 @@ from typing import Any, Callable, Dict, List, Tuple
 
 import pytest
 
+# One endpoint for the seed, the dlt source and the s3 recipe: a host NAME (see rows.py).
+from dag_tools_tests.datahub_characterization.rows import S3_ENDPOINT
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("DAGTOOLS_E2E_DATAHUB_CHAR") != "1",
     reason="set DAGTOOLS_E2E_DATAHUB_CHAR=1 with a throwaway DataHub and the job's platforms on loopback",
@@ -64,6 +67,44 @@ def _recipe_cli() -> Path:
                     pytrace=False)
     return Path(cli)
 
+
+
+# A recipe config ignores keys it does not know, so a misspelt key would make a row record
+# nothing. Each listed config is checked in the recipe venv, the only place its plugin is
+# installed: (key holding the settings, "" for the top level; module; class).
+RECIPE_CONFIGS: Dict[str, List[Tuple[str, str, str]]] = {
+    "s3": [
+        ("", "datahub.ingestion.source.s3.config", "DataLakeSourceConfig"),
+        ("aws_config", "datahub.ingestion.source.aws.aws_common", "AwsConnectionConfig"),
+    ],
+}
+
+_FIELDS_SCRIPT = (
+    "import importlib, json, sys\n"
+    "cls = getattr(importlib.import_module(sys.argv[1]), sys.argv[2])\n"
+    "print(json.dumps(sorted(cls.model_fields)))\n"
+)
+
+
+def _check_recipe_keys() -> None:
+    """Fails before anything runs if a row of this job names a key its config lacks."""
+    from dag_tools_tests.datahub_characterization.rows import JOBS
+
+    python = str(_recipe_cli().parent / "python")
+    for source_type, base, rows in JOBS[JOB]:
+        for key, module, name in RECIPE_CONFIGS.get(source_type, []):
+            out = subprocess.run([python, "-c", _FIELDS_SCRIPT, module, name],
+                                 capture_output=True, text=True)
+            if out.returncode != 0:
+                pytest.fail(f"could not read the fields of {name} in the recipe venv:\n"
+                            + out.stderr[-2000:], pytrace=False)
+            fields = set(json.loads(out.stdout))
+            settings = [base, *(row for _, row in rows)]
+            keys = {k for d in settings for k in ((d.get(key) or {}) if key else d)}
+            unknown = sorted(keys - fields)
+            if unknown:
+                pytest.fail(f"{source_type} rows use keys {name} does not have: {unknown}",
+                            pytrace=False)
 
 # --- dag-tools' side -------------------------------------------------------------
 
@@ -154,6 +195,65 @@ def _mssql_project(root: Path) -> Path:
         "pipelines": {"yard_landing": {"sources": ["cranes", "GateLogs"], "dest_schema": "yard"}},
     })
     _dbt_and_lineage(root, defs, "dbt_mssql")
+    return defs
+
+
+S3_BUCKET = "char-dock"
+
+
+def _s3_seed() -> None:
+    """The bucket and two parquet folders, written through boto3 to SeaweedFS. The folder
+    `DockShifts` is mixed case on purpose, as in postgres_seed.sql: without one, a case
+    difference between publishers could not show up."""
+    import io
+
+    import boto3
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    client = boto3.client(
+        "s3", endpoint_url=S3_ENDPOINT, aws_access_key_id="char",
+        aws_secret_access_key="char-secret-1", region_name="us-east-1",
+    )
+    try:
+        client.create_bucket(Bucket=S3_BUCKET)
+    except client.exceptions.BucketAlreadyOwnedByYou:
+        pass
+    tables = {
+        "crates": pa.table({
+            "crate_id": pa.array([1, 2, 3], pa.int32()),
+            "berth": ["north", "south", "north"],
+            "weight_kg": [120.5, 80.0, 45.25],
+        }),
+        "DockShifts": pa.table({
+            "shift_id": pa.array([1, 2], pa.int32()),
+            "crew": ["alpha", "bravo"],
+            "berth": ["north", "south"],
+        }),
+    }
+    for name, table in tables.items():
+        buffer = io.BytesIO()
+        pq.write_table(table, buffer)
+        client.put_object(Bucket=S3_BUCKET, Key=f"char_src/harbor/{name}/part-0.parquet",
+                          Body=buffer.getvalue())
+
+
+def _s3_project(root: Path) -> Path:
+    """dlt filesystem (SeaweedFS) -> ClickHouse, dbt on ClickHouse, lineage."""
+    _s3_seed()
+    defs = _new_defs(root)
+    _component_yaml(defs / "a_dlt", "dag_tools.components.dlt_pipeline.DltPipelineComponent", {
+        "source_config": {
+            "drivername": "filesystem",
+            "aws_access_key_id": "char", "aws_secret_access_key": "char-secret-1",
+            "endpoint_url": S3_ENDPOINT,
+            "database": "char_src", "schema": "harbor",
+            "destination": {"bucket_url": f"s3://{S3_BUCKET}"},
+        },
+        "dest_config": CLICKHOUSE_DEST,
+        "pipelines": {"harbor_landing": {"sources": ["crates", "DockShifts"], "dest_schema": "landing"}},
+    })
+    _dbt_and_lineage(root, defs, "dbt_clickhouse")
     return defs
 
 
@@ -305,7 +405,7 @@ def _clickhouse_project(root: Path) -> Path:
 
 
 PROJECTS = {"postgres": _postgres_project, "mssql": _mssql_project, "superset": _postgres_project,
-            "dbt": _dbt_project, "clickhouse": _clickhouse_project}
+            "dbt": _dbt_project, "s3": _s3_project, "clickhouse": _clickhouse_project}
 # What a job builds beside DataHub after dag-tools has published and the baseline is read.
 AFTER_BASELINE = {"superset": _superset_objects}
 
@@ -521,6 +621,7 @@ def test_record_what_datahub_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     harness.require_loopback(GMS)
     assert JOB in PROJECTS, f"unknown job {JOB!r}"
+    _check_recipe_keys()
 
     empty, _, _ = _settled()
     assert not empty["datasets"], (

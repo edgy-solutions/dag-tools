@@ -52,6 +52,25 @@ SUPERSET_BASE: Dict[str, Any] = {
     "ingest_datasets": True,
 }
 
+# The s3 recipe reads the bucket the dlt filesystem source reads. Checked against
+# acryl-datahub 1.3.1.10 (the version uv.lock pins): every key below is a field of
+# DataLakeSourceConfig or of its `aws_config` (AwsConnectionConfig). The endpoint is a host
+# NAME, not an address: dag-tools reads the first label of an endpoint host in places.
+# Profiling is off (no Spark), and the tag switches are off so no tag aspects are read.
+S3_ENDPOINT = "http://localhost:58333"
+S3_BASE: Dict[str, Any] = {
+    "path_specs": [{"include": "s3://char-dock/char_src/harbor/{table}/*.parquet"}],
+    "aws_config": {
+        "aws_endpoint_url": S3_ENDPOINT,
+        "aws_access_key_id": "char",
+        "aws_secret_access_key": "char-secret-1",
+        "aws_region": "us-east-1",
+    },
+    "profiling": {"enabled": False},
+    "use_s3_bucket_tags": False,
+    "use_s3_object_tags": False,
+}
+
 # The dbt recipe reads a project's artifacts; their paths exist only at runtime and are
 # added by the test (RUNTIME_BASE). Checked against acryl-datahub 1.3.1.10 (the version
 # uv.lock pins): every key below is a field of DBTCoreConfig.
@@ -92,6 +111,15 @@ DBT_ROWS: List[Row] = [
     ("target platform instance", {"target_platform_instance": "char_inst"}),
 ]
 
+# `convert_urns_to_lowercase` is a field of the s3 source's config (its mixin), so the
+# lowercase row is here: the folder `DockShifts` is mixed case on purpose.
+S3_ROWS: List[Row] = [
+    ("defaults", {}),
+    ("env DEV", {"env": "DEV"}),
+    ("platform instance", {"platform_instance": "char_inst"}),
+    ("urns lowercased", {"convert_urns_to_lowercase": True}),
+]
+
 # job -> [(recipe source type, base settings, rows)]
 JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     # The ClickHouse recipe runs in this job: the same containers and the same
@@ -113,6 +141,10 @@ JOBS: Dict[str, List[Tuple[str, Dict[str, Any], List[Row]]]] = {
     # is not run in this job. dag-tools' dbt component runs no ingest of its own here.
     "dbt": [
         ("dbt", DBT_BASE, DBT_ROWS),
+    ],
+    # The s3 recipe only: ClickHouse's recipe runs in the postgres and mssql jobs.
+    "s3": [
+        ("s3", S3_BASE, S3_ROWS),
     ],
     # ClickHouse is the only server; dag-tools writes it through its SQL IO manager.
     "clickhouse": [
