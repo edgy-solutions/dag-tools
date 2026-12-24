@@ -77,9 +77,12 @@ existing changes; every addition is listed in the Summary above.
 ### Changed
 
 - **`SQLIOManager.physical_coordinates()` (and the factory's) no longer returns `credentials`; it returns `database` as a
-  top-level coordinate.** No signature or export changed; no default changed. The returned ticket loses its
-  `credentials` key, which is a return-value change for anyone reading it directly. The broker already dropped those
-  credentials at load, so tickets it resolves are unchanged.
+  top-level coordinate, and `mode` is `mint-role` instead of `producer-credential-unprotected`.** No signature or export
+  changed; no default changed (the mixin's default `mode` for other database backends is still
+  `producer-credential-unprotected`). The returned ticket's keys are now exactly `source_type`, `physical_uri`, `mode`
+  and `database`, and a host configured with userinfo (`user@host`) is advertised without it. These are return-value
+  changes for anyone reading the ticket directly. The broker already dropped the credentials at load and keeps a
+  producer's `mode`, so a resolved ticket differs only in `mode`, and in `physical_uri` where the host carried userinfo.
 - **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
   at load.** The error names the pipeline, every table affected and the exact columns to add to its `select_columns`.
   The key or cursor may come from `table_config` or from `hints` (a string or a list; a dotted or JSON cursor path

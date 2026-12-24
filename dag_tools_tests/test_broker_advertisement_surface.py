@@ -162,7 +162,7 @@ def test_factory_returns_a_client_readable_ticket(label, factory):
         f"{label}: advertised a producer credential. The broker mints per "
         f"request (invincible-agent ADR-0044); a producer cannot know the caller or window."
     )
-    if ticket.get("mode") == "producer-credential-unprotected":
+    if ticket.get("mode") == "mint-role":
         # Database backends advertise ``database`` for the broker's minter.
         assert ticket.get("database"), f"{label}: no database coordinate to mint against"
     else:

@@ -378,9 +378,12 @@ class SQLIOManager(MeshPublishable, IOManager):
         # own read/write path so the broker advertises the same host
         # and port the IO manager would use internally.
         port = self._config.port if self._config.port is not None else ""
-        host_port = (
-            f"{self._config.host}:{port}" if port != "" else self._config.host
-        )
+        # A host configured as ``user@host`` (or ``user:secret@host``) would
+        # put userinfo in the advertised URI. The ticket names where the table
+        # lives, never who wrote it (invincible-agent ADR-0044), so only the
+        # part after the last ``@`` is advertised.
+        host = self._config.host.rpartition("@")[2]
+        host_port = f"{host}:{port}" if port != "" else host
 
         # The physical_uri layout below is what the cortex data client's
         # PostgreSQL / ClickHouse dispatchers parse — keep this format
@@ -388,14 +391,18 @@ class SQLIOManager(MeshPublishable, IOManager):
         return f"{source_type}://{host_port}/{schema or 'public'}/{table}"
 
     def mesh_extra(self, asset_key_path: Sequence[str]) -> Dict[str, Any]:
-        """Advertise ``database`` as a coordinate; never a credential.
+        """Advertise ``mode`` and ``database``; never a credential.
 
-        The broker mints per request, and the Postgres minter reads the
-        database from the ticket's top level.
+        ``mint-role`` is the ADR-0044 matrix value for a backend the broker
+        mints a per-request role for, which both SQL source types are. Like
+        every ``mode`` it is the producer's claim, not the broker's decision.
+        ``database`` is a coordinate: the Postgres minter reads it from the
+        ticket's top level.
         """
+        extra: Dict[str, Any] = {"mode": "mint-role"}
         if self._config.database:
-            return {"database": self._config.database}
-        return {}
+            extra["database"] = self._config.database
+        return extra
 
 
 def set_source_fn_for_asset_class(
