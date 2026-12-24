@@ -717,7 +717,7 @@ def test_a_block_on_another_source_kind_is_refused_at_load(tmp_path, monkeypatch
     assert "this source kind does not apply ClickHouse table options" in chain
 
 
-def _restate(tmp_path, monkeypatch, block):
+def _restate(tmp_path, monkeypatch, block, pipelines=None):
     from dag_tools.components.restate_dlt_sync import component as restate
 
     seen = []
@@ -736,7 +736,7 @@ def _restate(tmp_path, monkeypatch, block):
         },
         dest_config={**CH_DEST},
         restate_endpoint="http://restate.invalid/ack/send",
-        pipelines={"p": {
+        pipelines=pipelines or {"p": {
             "dest_schema": "raw", "sources": ["widgets"],
             "table_config": {"widgets": {"primary_key": "id", "clickhouse": block}},
         }},
@@ -754,7 +754,7 @@ def test_the_restate_component_carries_the_options_to_the_asset_group(tmp_path, 
     assert config.clickhouse_options["widgets"].sort == ["id"]
 
 
-def _dev_runnables(tmp_path, block):
+def _dev_runnables(tmp_path, block, pipelines=None):
     import json
 
     from dag_tools.dlt_dev import build_runnables_from_defs
@@ -768,7 +768,7 @@ def _dev_runnables(tmp_path, block):
                 "credentials": f"sqlite:///{db.database}", "database": "main", "schema": "main",
             },
             "dest_config": {**CH_DEST},
-            "pipelines": _pipelines(**block),
+            "pipelines": pipelines or _pipelines(**block),
         },
     }
     path = tmp_path / "defs.yaml"
@@ -821,3 +821,25 @@ def test_a_file_source_runs_with_a_block_and_no_sql_reflection(tmp_path, monkeyp
     monkeypatch.setattr(runnable.pipeline, "run", lambda *a, **k: loads.append(a))
     runnable.run()
     assert len(loads) == 1
+
+
+def _rmt_merge_pipelines():
+    return _rmt_pipelines(
+        {"primary_key": "id", "cursor": "id", "clickhouse": {"engine": "replacing_merge_tree"}},
+        hints={"widgets": {"write_disposition": "merge"}},
+    )
+
+
+def test_the_restate_component_refuses_replacing_merge_tree_with_a_merge_hint(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="pipeline 'p': table_config.widgets.clickhouse.*'merge'"):
+        _restate(tmp_path, monkeypatch, {}, pipelines=_rmt_merge_pipelines())
+
+
+def test_the_dev_loader_refuses_replacing_merge_tree_with_a_merge_hint(tmp_path):
+    with pytest.raises(ValueError, match="pipeline 'p': table_config.widgets.clickhouse.*'merge'"):
+        _dev_runnables(tmp_path, {}, pipelines=_rmt_merge_pipelines())
+
+
+def test_a_blank_version_is_refused_at_parse_time():
+    with pytest.raises(ValueError, match="pipe.*events.*version is empty"):
+        parse_clickhouse_block("pipe", "events", {"engine": "replacing_merge_tree", "version": "  "})
