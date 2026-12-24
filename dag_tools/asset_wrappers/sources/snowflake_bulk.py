@@ -249,7 +249,7 @@ def refuse_required_dlt_columns(table: str, stored: Mapping[str, Mapping[str, An
 
     The unloaded file carries no ``_dlt_`` column, so the load would write NULL into it and fail.
     A table gets such a column when its first loads went through the row normalizer, or through
-    the Parquet normalizer with ``add_dlt_load_id`` or ``add_dlt_id`` on.
+    the Parquet normalizer with its option to add dlt's load id or row id turned on.
     """
     required = [n for n, h in stored.items() if n.startswith("_dlt_") and h.get("nullable") is False]
     if required:
