@@ -125,7 +125,10 @@ def build_runnables_from_defs(
     # deployed asset does.
     raw_table_config = attrs.pop("table_config", None) or {}
     if raw_table_config:
-        from dag_tools.components.restate_dlt_sync.component import build_table_hints
+        from dag_tools.components.restate_dlt_sync.component import (
+            build_incremental_settings,
+            build_table_hints,
+        )
         from dag_tools.components.restate_dlt_sync.config import TableSpec
 
         from dag_tools.asset_wrappers.clickhouse_options import (
@@ -136,7 +139,20 @@ def build_runnables_from_defs(
         in_sources = {n: s for n, s in raw_table_config.items() if n in sources}
         check_clickhouse_blocks(pipeline, in_sources)
         specs = {name: TableSpec.model_validate(spec) for name, spec in in_sources.items()}
+        from dag_tools.asset_wrappers.dlt_assets_factory import refuse_bulk_keys
+        from dag_tools.asset_wrappers.source_kinds import resolve_source_kind as _kind_of
+
+        refuse_bulk_keys(pipeline, specs, _kind_of(source_config))
+        attrs["table_specs"] = specs
         attrs["hints"] = build_table_hints(specs, attrs.get("hints") or {})
+        incremental = build_incremental_settings(
+            specs, attrs["hints"], (attrs.get("pipeline_kwargs") or {}).get("write_disposition")
+        )
+        if incremental:
+            attrs["incremental_settings"] = incremental
+        from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
+
+        attrs["heal_excluded"] = heal_exclusions(pipeline, specs, attrs.get("heal"))
         clickhouse_options = collect_clickhouse_options(
             pipeline, specs, attrs.get("select_columns")
         )
@@ -162,6 +178,7 @@ def build_runnables_from_defs(
         declared_sources=declared_sources or sources,
         reference=attrs.pop("query_callback", None),
         kind_label=resolve_source_kind(source_config).sql_refusal_label,
+        kind_note=resolve_source_kind(source_config).sql_refusal_note,
     )
 
     # Anything that is not a DltAssetGroupConfig field is component
@@ -169,6 +186,11 @@ def build_runnables_from_defs(
     # model's own fields means a new component key does not break this.
     allowed = set(DltAssetGroupConfig.model_fields)
     kwargs = {k: v for k, v in attrs.items() if k in allowed}
+    raw_heal = kwargs.pop("heal", None)
+    if raw_heal is not None:
+        from dag_tools.asset_wrappers.dlt_heal import HealSettings
+
+        kwargs["heal"] = HealSettings.model_validate(raw_heal)
     kwargs.setdefault("name", pipeline)
     if limit is not None:
         kwargs["limit"] = limit

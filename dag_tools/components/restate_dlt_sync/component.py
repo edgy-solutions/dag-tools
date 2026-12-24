@@ -27,16 +27,21 @@ from dagster.components.resolved.model import Model
 from dagster_dlt import DagsterDltResource  # noqa: F401  (re-exported by consumers)
 from ..dlt_resource import dlt_resources
 from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
-from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig
+from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig, refuse_bulk_keys
+from dag_tools.asset_wrappers.source_kinds import resolve_source_kind
 
 from dag_tools.asset_wrappers.clickhouse_options import (
     check_clickhouse_blocks,
     collect_clickhouse_options,
 )
 from .config import ControlTableSpec, MeiTableSpec, TableSpec
+from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
 # Lifted to the shared dlt factory; re-exported because dlt_dev.loader and
 # downstream repos import it from here.
-from dag_tools.asset_wrappers.dlt_assets_factory import build_table_hints  # noqa: F401
+from dag_tools.asset_wrappers.dlt_assets_factory import (  # noqa: F401
+    build_incremental_settings,
+    build_table_hints,
+)
 
 
 def _executable_asset_keys(items: List[Any]) -> List[AssetKey]:
@@ -419,6 +424,14 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
         generated_jobs: List[Any] = []
         generated_sensors: List[Any] = []
 
+        kind = resolve_source_kind(self.source_config)
+        if getattr(kind, "accepts_bulk_keys", False):
+            raise ValueError(
+                f"RestateDltSyncComponent does not support the {self.source_config.get('type')!r} "
+                f"source kind: its double-write path has "
+                f"never run on bulk reads, so it is refused rather than half wired. Use DltPipelineComponent."
+            )
+
         for pipeline_key, pipeline_attrs in self.pipelines.items():
 
             pipeline_attrs = dict(pipeline_attrs)
@@ -439,6 +452,7 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
                 name: TableSpec.model_validate(spec)
                 for name, spec in raw_table_config.items()
             }
+            refuse_bulk_keys(pipeline_key, table_config, kind)
             unknown_tables = sorted(set(table_config) - set(sources))
             if unknown_tables:
                 raise ValueError(
@@ -487,6 +501,12 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
             pipeline_attrs["hints"] = build_table_hints(
                 table_config, pipeline_attrs.pop("hints", None) or {}
             )
+            incremental_settings = build_incremental_settings(
+                table_config, pipeline_attrs["hints"],
+                (pipeline_attrs.get("pipeline_kwargs") or {}).get("write_disposition"),
+            )
+            if incremental_settings:
+                pipeline_attrs["incremental_settings"] = incremental_settings
             clickhouse_options = collect_clickhouse_options(
                 pipeline_key, table_config, pipeline_attrs.get("select_columns")
             )
@@ -495,6 +515,9 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
 
             pydantic_config = DltAssetGroupConfig(
                 name=pipeline_attrs.pop("name", pipeline_key),
+                heal_excluded=heal_exclusions(
+                    pipeline_key, table_config, pipeline_attrs.get("heal")
+                ),
                 **pipeline_attrs
             )
 
