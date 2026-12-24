@@ -23,6 +23,9 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence
 import dlt
 from dagster import AssetKey, AssetSpec, MaterializeResult
 
+from dag_tools.asset_wrappers.dlt_heal import ResourceTables
+from dag_tools.asset_wrappers.dlt_heal_run import plan_heal
+from dlt.pipeline.helpers import pipeline_drop
 from dag_tools.asset_wrappers.ingest_runs import message_digest
 from dag_tools.asset_wrappers.source_kinds import SourceKind, register_source_kind
 from dag_tools.systemlink import events as ev
@@ -326,6 +329,17 @@ def build_systemlink_source(
 # --------------------------------------------------------------------------- the kind
 
 
+def _build_backfill_pipeline(pipeline: Any, config: Any) -> Any:
+    """The second pipeline backfill runs on: same dataset and tables, its own state."""
+    return dlt.pipeline(
+        pipeline_name=f"{config.name}_backfill",
+        dataset_name=pipeline.dataset_name,
+        destination=pipeline.destination,
+        staging=pipeline.staging,
+        progress="log",
+    )
+
+
 def _decorate(events: Iterator[Any], extra: Dict[AssetKey, Dict[str, Any]]):
     for event in events:
         key = getattr(event, "asset_key", None)
@@ -346,7 +360,12 @@ def _selected_names(context: Any, prefix: str, names: Sequence[str]) -> List[str
 
 
 def read_known(pipeline: Any, tbl: str, events: ev.EventLog) -> Dict[str, Any]:
-    """``(id, updatedAt, status)`` already stored. A missing table is a first run; anything else raises."""
+    """``(id, updatedAt, status)`` already stored. A missing table is a first run; anything else raises.
+
+    The caller decides whether the ids are honoured: a backfill ignores them while the steps table
+    is missing or empty (:func:`_steps_need_refetch`). A re-read row does not duplicate: results
+    merge on ``id`` and steps on ``steps_key``.
+    """
     from dlt.destinations.exceptions import DatabaseUndefinedRelation
 
     name = _normalize_table(tbl)
@@ -362,6 +381,66 @@ def read_known(pipeline: Any, tbl: str, events: ev.EventLog) -> Dict[str, Any]:
     known = known_from_rows(rows or [])
     events.info("known_ids", first_run=False, known=len(known))
     return known
+
+
+def _stored_data_tables(pipeline: Any) -> set:
+    """The data tables the pipeline's schema of the source holds (empty when it holds none)."""
+    if SOURCE_NAME not in pipeline.schemas:
+        return set()
+    schema = pipeline.schemas[SOURCE_NAME]
+    return {t["name"] for t in schema.data_tables(seen_data_only=True, include_incomplete=True)}
+
+
+def _drop_tables_and_versions(pipeline: Any, tables: List[str]) -> None:
+    """Drop the tables if they exist and delete the stored versions of the source's schema."""
+    from dag_tools.asset_wrappers.dlt_heal_run import HealCheckError
+
+    try:
+        with pipeline.destination_client(SOURCE_NAME) as client:
+            drop = getattr(client, "drop_tables", None)
+            if drop is None:
+                raise NotImplementedError("the destination client cannot drop tables")
+            drop(*tables, delete_schema=True)
+    except Exception as exc:
+        raise HealCheckError(
+            f"pipeline {getattr(pipeline, 'pipeline_name', None)!r}: healing is on and the missing or "
+            f"emptied table(s) {sorted(tables)} could not be dropped for recreation: "
+            f"{type(exc).__name__}: {exc}. Nothing was loaded. To turn healing off, remove the "
+            f"pipeline's `heal:` block, or set `table_config.<table>.heal: false` for the resource(s)."
+        ) from exc
+
+
+def _opted_out(config: Any, resource: str) -> bool:
+    """``table_config.<table>.heal: false`` for the resource, matched without regard to case."""
+    return resource.lower() in {e.lower() for e in getattr(config, "heal_excluded", ())}
+
+
+def _steps_need_refetch(pipeline: Any, config: Any, prefix: str, data_names: Sequence[str],
+                        known: Dict[str, Any]) -> Optional[str]:
+    """``"steps_missing"`` or ``"steps_empty"`` when a backfill must re-read results it already holds.
+
+    Steps are fetched only for results that are new or changed, so with the stored ids honoured a
+    missing or emptied steps table is never refilled while its results are healthy. Applies only
+    with healing on, with both ``steps`` and ``results`` selected and not opted out, and with
+    results stored. Any error but an undefined table raises.
+    """
+    from dlt.destinations.exceptions import DatabaseUndefinedRelation
+
+    settings = getattr(config, "heal", None)
+    if settings is None or not settings.enabled or STEPS not in data_names or not known:
+        return None
+    if _opted_out(config, STEPS) or _opted_out(config, RESULTS):
+        return None
+    name = _normalize_table(table_name(prefix, STEPS))
+    try:
+        with pipeline.sql_client() as client:
+            rows = client.execute_sql(
+                f"SELECT CASE WHEN EXISTS (SELECT 1 FROM {client.make_qualified_table_name(name)}) "
+                f"THEN 1 ELSE 0 END"
+            )
+    except DatabaseUndefinedRelation:
+        return "steps_missing"
+    return None if rows[0][0] else "steps_empty"
 
 
 def _env_value(name: str, what: str) -> str:
@@ -543,6 +622,12 @@ class SystemLinkKind(SourceKind):
         mode = "backfill" if tags.get(MODE_TAG) == "backfill" else "incremental"
         restart = str(tags.get(RESTART_TAG, "")).lower() == "true"
 
+        selected = _selected_names(context, prefix, names)
+        data_names = [n for n in selected if n != INGEST]
+        # Before the client and the try block: a HealCheckError must stop the run before any load,
+        # and the ingest row is a load.
+        backfill_pipeline = self._heal_backfill(pipeline, config, data_names)
+
         api_key = _env_value(cfg.connection.api_key_env, "SystemLink API key")
         operator_key = None
         if cfg.operator.store == "pseudonym":
@@ -558,23 +643,23 @@ class SystemLinkKind(SourceKind):
             events=events,
         )
         del api_key
-        selected = _selected_names(context, prefix, names)
-        data_names = [n for n in selected if n != INGEST]
         started = _now()
         failure: Optional[BaseException] = None
         rt: Optional[Runtime] = None
         try:
             parts = load_seeds(cfg.seed)
-            run_pipeline = pipeline
-            if mode == "backfill":
-                run_pipeline = dlt.pipeline(
-                    pipeline_name=f"{config.name}_backfill",
-                    dataset_name=pipeline.dataset_name,
-                    destination=pipeline.destination,
-                    staging=pipeline.staging,
-                    progress="log",
-                )
+            run_pipeline = backfill_pipeline if mode == "backfill" else pipeline
             known = read_known(run_pipeline, table_name(prefix, RESULTS), events)
+            if mode == "backfill":
+                reason = _steps_need_refetch(run_pipeline, config, prefix, data_names, known)
+                if reason:
+                    logger.warning(
+                        "pipeline %r: table %r is %s, so the stored result ids are ignored and "
+                        "every part is read again", run_pipeline.pipeline_name,
+                        _normalize_table(table_name(prefix, STEPS)), reason.split("_")[1],
+                    )
+                    events.info("known_ignored", reason=reason, known=len(known))
+                    known = {}
             rt = Runtime(cfg, prefix, client, parts, known, mode, operator_key)
             if data_names:
                 if mode == "backfill":
@@ -598,6 +683,66 @@ class SystemLinkKind(SourceKind):
                 logger.exception("could not record the ingest run of a failed run")
         if failure is not None:
             raise failure
+
+    @staticmethod
+    def _heal_backfill(pipeline, config, data_names) -> Any:
+        """Build the backfill pipeline and heal its record of loaded parts. Returns the pipeline.
+
+        The backfill pipeline keeps ``completed_parts`` in the ``results`` resource state, and that
+        list covers every data table of a part. So the data tables are healed as ONE unit owned by
+        ``results``: if any is missing or emptied, the record of loaded parts is cleared and every
+        part is read again. Only the damaged tables are dropped; a healthy one keeps its rows, and a
+        re-read row merges on its primary key (results ``id``, steps ``steps_key``) instead of
+        duplicating. The backfill run ignores the stored result ids while steps is missing or empty
+        (:func:`_steps_need_refetch`), or the steps would never be fetched again.
+        The table list comes from the source definition (root tables only; a dropped root takes its
+        nested tables with it), not from the pipeline's stored schema: a backfill whose rows were all
+        already known loads state only, so the newest stored schema of that name can hold no data
+        table at all and a schema-based check would see nothing.
+        """
+        backfill = _build_backfill_pipeline(pipeline, config)
+        settings = getattr(config, "heal", None)
+        if settings is None or not settings.enabled or not data_names:
+            return backfill
+
+        def table_of(n: str) -> str:
+            return _normalize_table(table_name(config.table_prefix, n))
+
+        def opted_out(n: str) -> bool:
+            return _opted_out(config, n)
+
+        if opted_out(RESULTS):
+            return backfill
+        roots = tuple(table_of(n) for n in data_names if not opted_out(n))
+        plan = plan_heal(
+            backfill, SOURCE_NAME, [RESULTS], settings,
+            progress_keys=("incremental", "completed_parts"),
+            tables={RESULTS: ResourceTables(root=roots)},
+        )
+        if plan:
+            # Drop in full only the data resources whose OWN table is damaged (a missing table is
+            # recreated by the backfill pipeline, a healthy one must keep its rows). The record of
+            # loaded parts is then cleared without touching any table if `results` is not among them.
+            damaged = [n for n in data_names if not opted_out(n) and table_of(n) in plan.tables]
+            logger.warning("pipeline %r: healing %s", backfill.pipeline_name, plan.tables)
+            known_tables = _stored_data_tables(backfill)
+            if damaged:
+                pipeline_drop(backfill, resources=damaged, schema_name=SOURCE_NAME)()
+            # dlt's drop removes a table, and the stored schema versions that vouch for it, only
+            # when the pipeline's own schema holds the table. The backfill pipeline restores the
+            # newest stored schema of this name, which can hold no data table, so for those tables
+            # the drop above changes nothing: a missing table stays missing, and the next load
+            # builds a schema whose hash the destination already stores, so dlt skips creating it.
+            # Drop the table (if it exists) and the stored versions here, so the next load recreates
+            # it. dlt's own drop deletes stored versions by schema name in the same way, and a
+            # pipeline whose stored schema is gone falls back, on restore, to a new or imported one.
+            unseen = [table_of(n) for n in damaged if table_of(n) not in known_tables]
+            if unseen:
+                _drop_tables_and_versions(backfill, unseen)
+            if RESULTS not in damaged:
+                pipeline_drop(backfill, resources=[RESULTS], schema_name=SOURCE_NAME, state_only=True)()
+        pipeline.activate()  # building the backfill pipeline made it the active one
+        return backfill
 
     def _incremental(self, context, dlt_resource, pipeline, rt, config, run_kwargs, data_names):
         cfg, prefix = rt.cfg, rt.prefix
