@@ -33,7 +33,7 @@ it back are named.
 
 ### Changed (behaviour): the Postgres minter refuses a ticket with no database
 
-**Behaviour change.** The domain broker now refuses a Postgres ticket with no `database` (at its top level or in its scope) with HTTP 500, `{"error": "no_database_coordinate"}`, before connecting. It used to mint the role in the `postgres` database, a wrong target with no error. No signature or default of an existing function changed; one class (`MintingRefused`) and one constant (`NO_DATABASE`) were added to `dag_tools.domain_broker.sql_minting`; no package export changed.
+**Behaviour change.** The domain broker now refuses a Postgres ticket with no `database`, or a blank one, at its top level or in its scope. It answers HTTP 500 before connecting, and the body on the wire is `{"detail": {"error": "no_database_coordinate"}}`. It used to mint the role in the `postgres` database, a wrong target with no error. No signature or default of an existing function changed; one class (`MintingRefused`) and one constant (`NO_DATABASE`) were added to `dag_tools.domain_broker.sql_minting`; no package export changed.
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 

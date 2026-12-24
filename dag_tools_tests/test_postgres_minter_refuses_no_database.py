@@ -71,6 +71,38 @@ def test_no_database_is_refused_before_any_connection(connects: List[Dict[str, A
 @pytest.mark.parametrize(
     "scope, coordinates",
     [
+        (SCOPE, {"database": ""}),
+        ({**SCOPE, "database": ""}, {}),
+        ({**SCOPE, "database": ""}, {"database": ""}),
+    ],
+    ids=["coordinates", "scope", "both"],
+)
+def test_a_blank_database_is_refused_like_a_missing_one(
+    connects: List[Dict[str, Any]], scope: Dict[str, str], coordinates: Dict[str, Any]
+) -> None:
+    # A blank name passed on to the driver lets it pick the database itself:
+    # the same fill-in, one layer down.
+    with pytest.raises(sm.MintingRefused) as excinfo:
+        sm.mint_postgres(scope, URN, coordinates)
+
+    assert excinfo.value.reason == sm.NO_DATABASE
+    assert connects == []
+
+
+def test_control_the_top_level_database_wins_over_the_scope(
+    connects: List[Dict[str, Any]],
+) -> None:
+    minted = sm.mint_postgres(
+        {**SCOPE, "database": "harbour_scope"}, URN, {"database": "harbour_ledger"}
+    )
+
+    assert [c["dbname"] for c in connects] == ["harbour_ledger"]
+    assert minted["database"] == "harbour_ledger"
+
+
+@pytest.mark.parametrize(
+    "scope, coordinates",
+    [
         (SCOPE, {"database": "harbour_ledger"}),
         ({**SCOPE, "database": "harbour_ledger"}, {}),
     ],
