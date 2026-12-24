@@ -158,16 +158,14 @@ def test_factory_returns_a_client_readable_ticket(label, factory):
     # It is also why the defect survived a green suite: every ticket test
     # asserted on what a producer PRODUCED, never on what a consumer RECEIVED.
     # See test_broker_mints_ticket_credentials.py for the other side of the seam.
+    assert "credentials" not in ticket, (
+        f"{label}: advertised a producer credential. The broker mints per "
+        f"request (invincible-agent ADR-0044); a producer cannot know the caller or window."
+    )
     if ticket.get("mode") == "producer-credential-unprotected":
-        # Backends with no minter yet (postgres, clickhouse) still echo, and
-        # the broker reports them as live exposure. Explicitly declared, so it
-        # cannot be mistaken for an oversight.
-        assert ticket["credentials"], f"{label}: unprotected backend must still be readable"
+        # Database backends advertise ``database`` for the broker's minter.
+        assert ticket.get("database"), f"{label}: no database coordinate to mint against"
     else:
-        assert "credentials" not in ticket, (
-            f"{label}: advertised a producer credential. The broker mints per "
-            f"request (invincible-agent ADR-0044); a producer cannot know the caller or window."
-        )
         assert ticket.get("scope"), f"{label}: no scope for the broker to mint against"
 
 
