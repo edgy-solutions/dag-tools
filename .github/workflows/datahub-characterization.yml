@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [postgres, mssql, superset, dbt, s3]
+        job: [postgres, mssql, superset, dbt, s3, clickhouse]
         server: [oldest, current]
 
     steps:
