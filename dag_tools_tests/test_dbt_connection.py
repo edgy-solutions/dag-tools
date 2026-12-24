@@ -70,8 +70,22 @@ class _Context:
         self.build_defs = lambda path: None
         self.component_tree = MagicMock()
         self.component_path = MagicMock()
+        # dagster 1.13.30 and later read `component_loc` where earlier versions read `component_path`.
+        self.component_loc = self.component_path
+        # dagster 1.12 reads these two as plain attributes while it builds its deprecated
+        # template names (Component.load), whether or not the file loads anything. They are
+        # not the `load_component` the code under test looks for, so `can_load=False` still
+        # reads as a context that cannot load; calling `load_component_at_path` then fails.
+        self.load_component_at_path = self._load_at_path if can_load else self._cannot_load
+        self.build_defs_at_path = self.build_defs
         if can_load:
             self.load_component = lambda path: self.loaded
+
+    def _load_at_path(self, path: Any) -> Any:
+        return self.loaded
+
+    def _cannot_load(self, path: Any) -> Any:
+        raise AssertionError("this context cannot load a component")
 
     def with_rendering_scope(self, scope: Any) -> "_Context":
         return self
