@@ -499,8 +499,9 @@ CH_DEST = {
 
 def _chain(exc):
     """Every message in an exception's cause chain: dagster wraps the load error."""
-    out = []
-    while exc is not None:
+    out, seen = [], set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
         out.append(str(exc))
         exc = exc.__cause__ or exc.__context__
     return " | ".join(out)
@@ -643,3 +644,180 @@ def test_control_a_run_with_a_complete_block_loads(tmp_path):
         assert con.execute("select count(*) from raw.widgets").fetchone() == (1,)
     finally:
         con.close()
+
+
+# --- each entry point is wired to the options ------------------------------------------
+
+
+def _sqlite_base(tmp_path, ddl="id INTEGER PRIMARY KEY, name TEXT, region TEXT"):
+    from dlt.sources.credentials import ConnectionStringCredentials
+
+    path = tmp_path / "build.db"
+    conn = sqlite3.connect(path)
+    conn.execute(f"CREATE TABLE widgets ({ddl})")
+    conn.commit()
+    conn.close()
+    return {
+        "creds": ConnectionStringCredentials(f"sqlite:///{path.as_posix()}"),
+        "tables": ["widgets"],
+    }
+
+
+def test_build_dlt_source_puts_the_options_on_the_resource(tmp_path):
+    opts = _opts(sort=["id"], low_cardinality=["region"], codecs={"name": "ZSTD(3)"})
+    config = DltAssetGroupConfig(name="alpha", clickhouse_options={"widgets": opts})
+    source = parsing.build_dlt_source(
+        _sqlite_base(tmp_path), "main", "main", None, config, "clickhouse"
+    )
+    columns = source.resources["widgets"].compute_table_schema()["columns"]
+    assert columns["id"]["sort"] is True
+    assert columns["region"][LOW_CARDINALITY_HINT] is True
+    assert columns["name"]["x-clickhouse-codec"] == "ZSTD(3)"
+
+
+def test_the_dagster_asset_run_refuses_a_missing_column_before_loading(tmp_path, monkeypatch):
+    import dagster as dg
+    import duckdb
+    from dagster_dlt import DagsterDltResource
+
+    warehouse = tmp_path / "asset.duckdb"
+    monkeypatch.setattr(
+        parsing, "get_destination",
+        lambda *a, **k: dlt.destinations.duckdb(warehouse.as_posix()),
+    )
+    defs = load_component(
+        tmp_path, monkeypatch, pipelines=_pipelines(low_cardinality=["nope"]),
+        extra_attrs={"dest_config": {**CH_DEST}},
+    )
+    assets = [a for a in defs.assets if isinstance(a, dg.AssetsDefinition)]
+    assert assets
+    with pytest.raises(Exception) as e:
+        dg.materialize(assets, resources={"dlt": DagsterDltResource()})
+    assert "table_config.widgets.clickhouse.low_cardinality names column 'nope'" in _chain(e.value)
+    if warehouse.exists():
+        con = duckdb.connect(warehouse.as_posix(), read_only=True)
+        try:
+            names = [r[0] for r in con.execute("select table_name from information_schema.tables").fetchall()]
+        finally:
+            con.close()
+        assert "widgets" not in names
+
+
+def test_a_block_on_another_source_kind_is_refused_at_load(tmp_path, monkeypatch):
+    from dag_tools.asset_wrappers.source_kinds import LEGACY, SOURCE_KINDS
+
+    monkeypatch.setitem(SOURCE_KINDS, "fake_other_kind", type(LEGACY)())
+    with pytest.raises(Exception) as e:
+        load_component(
+            tmp_path, monkeypatch, source_type="fake_other_kind",
+            pipelines=_pipelines(sort=["id"]), extra_attrs={"dest_config": {**CH_DEST}},
+        )
+    chain = _chain(e.value)
+    assert "pipeline 'alpha': table_config.widgets.clickhouse is set" in chain
+    assert "this source kind does not apply ClickHouse table options" in chain
+
+
+def _restate(tmp_path, monkeypatch, block):
+    from dag_tools.components.restate_dlt_sync import component as restate
+
+    seen = []
+    real = restate.create_dlt_assets
+
+    def spy(*a, **k):
+        seen.append(k["config"])
+        return real(*a, **k)
+
+    monkeypatch.setattr(restate, "create_dlt_assets", spy)
+    db = _sqlite_base(tmp_path)["creds"]
+    restate.RestateDltSyncComponent(
+        source_config={
+            "type": "sql_database", "drivername": "sqlite",
+            "credentials": f"sqlite:///{db.database}", "database": "main", "schema": "main",
+        },
+        dest_config={**CH_DEST},
+        restate_endpoint="http://restate.invalid/ack/send",
+        pipelines={"p": {
+            "dest_schema": "raw", "sources": ["widgets"],
+            "table_config": {"widgets": {"primary_key": "id", "clickhouse": block}},
+        }},
+    ).build_defs(None)
+    return seen
+
+
+def test_the_restate_component_refuses_an_unknown_key_in_the_block(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="pipeline 'p': table_config.widgets.clickhouse refused: bogus"):
+        _restate(tmp_path, monkeypatch, {"bogus": 1})
+
+
+def test_the_restate_component_carries_the_options_to_the_asset_group(tmp_path, monkeypatch):
+    [config] = _restate(tmp_path, monkeypatch, {"sort": ["id"]})
+    assert config.clickhouse_options["widgets"].sort == ["id"]
+
+
+def _dev_runnables(tmp_path, block):
+    import json
+
+    from dag_tools.dlt_dev import build_runnables_from_defs
+
+    db = _sqlite_base(tmp_path)["creds"]
+    doc = {
+        "type": "dag_tools.DltPipelineComponent",
+        "attributes": {
+            "source_config": {
+                "type": "sql_database", "drivername": "sqlite",
+                "credentials": f"sqlite:///{db.database}", "database": "main", "schema": "main",
+            },
+            "dest_config": {**CH_DEST},
+            "pipelines": _pipelines(**block),
+        },
+    }
+    path = tmp_path / "defs.yaml"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return build_runnables_from_defs(str(path))
+
+
+def test_the_dev_loader_refuses_an_unknown_key_in_the_block(tmp_path):
+    with pytest.raises(ValueError, match="pipeline 'p': table_config.widgets.clickhouse refused: bogus"):
+        _dev_runnables(tmp_path, {"bogus": 1})
+
+
+def test_the_dev_loader_carries_the_options_to_the_runnable(tmp_path):
+    [runnable] = _dev_runnables(tmp_path, {"sort": ["id"]})
+    assert runnable.config.clickhouse_options["widgets"].sort == ["id"]
+    assert isinstance(runnable.pipeline.destination, ClickHouseWithLowCardinality)
+
+
+def test_a_reflected_varchar_column_is_text(tmp_path):
+    base = _sqlite_base(tmp_path, "id INTEGER PRIMARY KEY, region VARCHAR(32)")
+    columns = co.reflect_sql_columns(base["creds"], None, ["widgets"])
+    assert columns["widgets"]["region"] == "text"
+    co.check_reflected_columns("pipe", columns, {"widgets": _opts(low_cardinality=["region"])})
+
+
+def test_a_file_source_runs_with_a_block_and_no_sql_reflection(tmp_path, monkeypatch):
+    """The run step only: the load itself is stubbed, so no file is listed or read."""
+    bucket = tmp_path / "bucket"
+
+    def no_reflection(*a, **k):
+        raise AssertionError("a file source has no SQL reflection to ask")
+
+    monkeypatch.setattr(parsing, "reflect_sql_columns", no_reflection)
+    config = DltAssetGroupConfig(name="alpha", clickhouse_options={"widgets": _opts(sort=["id"])})
+    [runnable] = parsing.build_dlt_runnables(
+        ["widgets"],
+        {
+            "type": "filesystem", "drivername": "filesystem",
+            "destination": {"bucket_url": bucket.as_uri()},
+            "database": "main", "schema": "main",
+        },
+        {
+            "type": "duckdb", "drivername": "duckdb",
+            "credentials": (tmp_path / "w.duckdb").as_posix(), "database": "warehouse", "schema": "raw",
+        },
+        config,
+        destination_override=dlt.destinations.duckdb((tmp_path / "w.duckdb").as_posix()),
+    )
+    loads = []
+    monkeypatch.setattr(runnable.pipeline, "run", lambda *a, **k: loads.append(a))
+    runnable.run()
+    assert len(loads) == 1
