@@ -1,9 +1,10 @@
 """invincible-agent ADR-0044 -- the SQL IO manager advertises coordinates, never its credential.
 
 ``database`` stays, as a top-level coordinate: the Postgres minter reads
-``coordinates["database"]`` and otherwise falls back to ``postgres``, so
-dropping the echo without advertising it would silently re-point every minted
-ticket at the wrong database. The control test proves that drop is detectable.
+``coordinates["database"]``, then the scope's, and refuses a ticket that names
+neither (``no_database_coordinate``), so dropping the echo without advertising
+it would refuse every minted ticket. The control test proves that drop is
+detectable.
 
 The key set is held by equality, not a subset, so a key added to the ticket
 later is a decision someone makes here. ``mode`` is ``mint-role``, the ADR-0044
@@ -184,9 +185,13 @@ def test_postgres_minter_targets_the_configured_database(
     assert _mint_database(monkeypatch, clean) == DATABASE
 
 
-def test_control_a_ticket_without_database_falls_back_to_postgres(
+def test_control_a_ticket_without_database_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from dag_tools.domain_broker.sql_minting import NO_DATABASE, MintingRefused
+
     clean = broker._sanitize_ticket(_ticket("inner", "postgresql"), "harbour-producer")
     clean.pop("database")
-    assert _mint_database(monkeypatch, clean) == "postgres"
+    with pytest.raises(MintingRefused) as refused:
+        _mint_database(monkeypatch, clean)
+    assert refused.value.reason == NO_DATABASE

@@ -7,6 +7,7 @@ import boto3
 from dag_tools.central_gateway import internal_door
 from dag_tools.domain_broker import ticket_identity, unminted_posture
 from dag_tools.domain_broker.sql_minting import (
+    MintingRefused,
     mint_clickhouse as _mint_clickhouse,
     mint_postgres as _mint_postgres,
     sql_scope_from_uri,
@@ -1346,6 +1347,14 @@ async def _resolve_ticket(request: ResolveRequest) -> Resolved:
                 "row_filters": request.row_filters,
                 "subject": request.subject,
             })
+        except MintingRefused as exc:
+            # The ticket is at fault, not an outage: report the reason and
+            # nothing else.
+            logger.error(
+                "invincible-agent ADR-0044: minting refused for %s (%s)",
+                urn, exc.reason,
+            )
+            raise HTTPException(status_code=500, detail={"error": exc.reason})
         except Exception as exc:
             # FAIL CLOSED. Never fall back to a producer credential — that
             # would reinstate the vulnerability at exactly the moment the
