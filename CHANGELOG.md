@@ -25,8 +25,10 @@ it back are named.
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
   `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
   `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
-  and exports no new name. New modules `clickhouse_options` and `clickhouse_destination`, not exported.
-- **Defaults:** one behaviour changed: a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
+  and exports no new name. `domain_broker.sql_minting` gains `MintingRefused` and `NO_DATABASE`.
+  New modules `clickhouse_options` and `clickhouse_destination`, not exported.
+- **Defaults:** two behaviours changed. The domain broker refuses a Postgres ticket that names no `database`
+  instead of minting in the `postgres` database (see "Changed (behaviour)" below). And a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
   (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
@@ -35,6 +37,10 @@ it back are named.
   file tables, `table_config.<table>.clickhouse` (see Added).
 - **Dependencies:** the dlt floor rises from 1.23.0 to 1.32.0, and the lock moves to dlt 1.33.0.
   `dagster-embedded-elt` leaves the `orchestrator` extra, and the lock moves to dagster 1.13.31 (see Changed).
+
+### Changed (behaviour): the Postgres minter refuses a ticket with no database
+
+**Behaviour change.** The domain broker now refuses a Postgres ticket with no `database`, or a blank one, at its top level or in its scope. It answers HTTP 500 before connecting, and the body on the wire is `{"detail": {"error": "no_database_coordinate"}}`. It used to mint the role in the `postgres` database, a wrong target with no error. No signature or default of an existing function changed; one class (`MintingRefused`) and one constant (`NO_DATABASE`) were added to `dag_tools.domain_broker.sql_minting`; no package export changed.
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 
@@ -184,6 +190,14 @@ existing changes; every addition is listed in the Summary above.
   append load. Tables whose rows get updated can instead use the merge load (`write_disposition: merge` with a
   primary key) on another engine. The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
   floor); nothing ran against a real ClickHouse server.
+
+- **`SQLIOManager.physical_coordinates()` (and the factory's) no longer returns `credentials`; it returns `database` as a
+  top-level coordinate, and `mode` is `mint-role` instead of `producer-credential-unprotected`.** No signature or export
+  changed; no default changed (the mixin's default `mode` for other database backends is still
+  `producer-credential-unprotected`). The returned ticket's keys are now exactly `source_type`, `physical_uri`, `mode`
+  and `database`, and a host configured with userinfo (`user@host`) is advertised without it. These are return-value
+  changes for anyone reading the ticket directly. The broker already dropped the credentials at load and keeps a
+  producer's `mode`, so a resolved ticket differs only in `mode`, and in `physical_uri` where the host carried userinfo.
 
 - **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
   at load.** The error names the pipeline, every table affected and the exact columns to add to its `select_columns`.

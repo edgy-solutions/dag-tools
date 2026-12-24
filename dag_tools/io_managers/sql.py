@@ -378,55 +378,31 @@ class SQLIOManager(MeshPublishable, IOManager):
         # own read/write path so the broker advertises the same host
         # and port the IO manager would use internally.
         port = self._config.port if self._config.port is not None else ""
-        host_port = (
-            f"{self._config.host}:{port}" if port != "" else self._config.host
-        )
+        # A host configured as ``user@host`` (or ``user:secret@host``) would
+        # put userinfo in the advertised URI. The ticket names where the table
+        # lives, never who wrote it (invincible-agent ADR-0044), so only the
+        # part after the last ``@`` is advertised.
+        host = self._config.host.rpartition("@")[2]
+        host_port = f"{host}:{port}" if port != "" else host
 
         # The physical_uri layout below is what the cortex data client's
         # PostgreSQL / ClickHouse dispatchers parse — keep this format
         # in sync with those dispatchers if either side changes.
         return f"{source_type}://{host_port}/{schema or 'public'}/{table}"
 
-    def physical_coordinates(
-        self, asset_key_path: Sequence[str]
-    ) -> Optional[Dict[str, Any]]:
-        """OVERRIDDEN TO ADD CREDENTIALS — the one manager that still does.
+    def mesh_extra(self, asset_key_path: Sequence[str]) -> Dict[str, Any]:
+        """Advertise ``mode`` and ``database``; never a credential.
 
-        ``MeshPublishable`` deliberately offers no credentials hook, so this
-        override is the ONLY way to attach one, and its existence is the
-        exception announcing itself. When the mint-role work lands this method
-        is deleted and the mixin's version takes over unchanged.
+        ``mint-role`` is the ADR-0044 matrix value for a backend the broker
+        mints a per-request role for, which both SQL source types are. Like
+        every ``mode`` it is the producer's claim, not the broker's decision.
+        ``database`` is a coordinate: the Postgres minter reads it from the
+        ticket's top level.
         """
-        ticket = super().physical_coordinates(asset_key_path)
-        if ticket is None:
-            return None
-        # invincible-agent ADR-0044 — STILL ECHOING, DELIBERATELY, AND THIS IS THE EXCEPTION.
-        #
-        # Every S3-backed IO manager now advertises coordinates only, because
-        # the broker can mint an STS credential scoped to the asset. There is
-        # no minter for PostgreSQL or ClickHouse yet, so stripping this would
-        # advertise an asset nothing can read — breaking every SQL-backed read
-        # in the mesh to fix an exposure the broker cannot yet close.
-        #
-        # So this remains the producer's credential: the one this IO manager
-        # WRITES with, handed to any authorized reader, unexpiring and
-        # write-capable. The broker reports it as
-        # ``unprotected_source_types`` on /health rather than passing it over
-        # silently — live exposure, counted.
-        #
-        # WHAT REMOVES THIS: invincible-agent ADR-0044's `mint-role` row for these backends —
-        # `SET LOCAL ROLE` on a broker-held connection plus RLS for Postgres
-        # (NOT gated on PG18: libpq's OAUTHBEARER has no Python API for
-        # injecting a pre-existing JWT), and a role with `CREATE ROW POLICY`
-        # plus a pinned settings profile for ClickHouse. Both enforce the
-        # row/column narrowing SERVER-side, which is strictly better than the
-        # client-side convention this ticket relies on today.
-        ticket["credentials"] = {
-            "username": self._config.username,
-            "password": self._config.password,
-            "database": self._config.database,
-        }
-        return ticket
+        extra: Dict[str, Any] = {"mode": "mint-role"}
+        if self._config.database:
+            extra["database"] = self._config.database
+        return extra
 
 
 def set_source_fn_for_asset_class(
