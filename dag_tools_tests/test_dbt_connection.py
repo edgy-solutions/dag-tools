@@ -70,6 +70,8 @@ class _Context:
         self.build_defs = lambda path: None
         self.component_tree = MagicMock()
         self.component_path = MagicMock()
+        # dagster 1.13.30 and later read `component_loc` where earlier versions read `component_path`.
+        self.component_loc = self.component_path
         # dagster 1.12 reads these two as plain attributes while it builds its deprecated
         # template names (Component.load), whether or not the file loads anything. They are
         # not the `load_component` the code under test looks for, so `can_load=False` still
