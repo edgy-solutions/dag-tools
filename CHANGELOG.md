@@ -29,7 +29,8 @@ it back are named.
   (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
   refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
   source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
-- **Dependencies:** the dlt floor rises from 1.23.0 to 1.32.0, and the lock moves to dlt 1.33.0 (see Changed).
+- **Dependencies:** the dlt floor rises from 1.23.0 to 1.32.0, and the lock moves to dlt 1.33.0.
+  `dagster-embedded-elt` leaves the `orchestrator` extra, and the lock moves to dagster 1.13.31 (see Changed).
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 
@@ -42,6 +43,13 @@ it back are named.
 **Duplicate risk.** A table that appends with a cursor keeps every version of a row whose cursor moves, so it can hold more than one row per key. Before, the replace hid this. If the table should hold one row per key, set `write_disposition: merge`. To check a table after upgrading: `SELECT <key>, count(*) FROM <table> GROUP BY <key> HAVING count(*) > 1`. `lookback_days` re-reads rows too, so on a table that appends without `load: window` it is now refused when the YAML loads, naming the table and the two ways out (`write_disposition: merge` with a `primary_key`, or `load: window`). `lookback_days` has not been in a release, so no released configuration is refused.
 
 **Signatures, exports and defaults:** no signature or export changed. The load of a cursor table that appends (including one with no `write_disposition`) changed, from replaced in full to appended from the cursor. `lookback_days` on a table that appends without `load: window` is refused at load; the key is new in this release.
+
+### Fixed
+
+- **On dagster 1.13.30 and later, building definitions with the project-defs entry point failed with
+  `'YamlDecl' object has no attribute 'path'`.** Dagster renamed the decl's `path` to `loc`. `dag_tools.project_defs`
+  now reads `loc` and falls back to `path`, so older dagster still works. A location that names no file (the tree
+  root) is shown by its own text instead of raising. No signature, export or default changed.
 
 ### Added: incremental settings on SQL tables
 
@@ -79,13 +87,22 @@ existing changes; every addition is listed in the Summary above.
 
 ### Changed
 
-- **The lock now records dagster 1.13.1, with the 0.29.1 libraries.** `uv.lock` moves dagster, dagster-aws,
-  dagster-dbt, dagster-dlt, dagster-embedded-elt, dagster-sling, dagster-cloud, dagster-cloud-cli,
-  dagster-graphql, dagster-pipes, dagster-shared, dagster-webserver and dagit from 1.12.18 / 0.28.18; no other
-  package changed. 1.13.1 is the newest release this project resolves: `dagster-embedded-elt` 0.29.1 pins
-  `dagster==1.13.1` and its newer releases do not exist, while dagster itself is at 1.13.34. No floor changed:
-  the declared minimums stay dagster 1.12.18 via the 0.28.18 libraries, and the CI compat-floor job still tests
-  1.10.19. No signature, export or default changed.
+- **`dagster-embedded-elt` is removed from the `orchestrator` extra, and the lock now records dagster 1.13.31.**
+  The package has been deprecated upstream since 0.26: each of its modules only re-exports `dagster_dlt` or
+  `dagster_sling` and warns on import. dag-tools never imported it. Its last release pins `dagster==1.13.1`, which
+  held the lock there. `uv.lock` now moves dagster, dagit, dagster-cloud, dagster-cloud-cli, dagster-graphql,
+  dagster-pipes, dagster-shared and dagster-webserver to 1.13.31, and dagster-aws, dagster-dbt and dagster-dlt to
+  0.29.31, from 1.13.1 / 0.29.1. dagster-embedded-elt, dagster-sling, sling and sling-mac-arm64 leave the lock; no
+  other package changed. On Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries, the last
+  release that supports 3.10. What still limits it: the `datahub` extra keeps acryl-datahub and
+  acryl-datahub-dagster-plugin below 1.4, and those pin sqlglot 27.27.0, while dagster-dbt 0.29.32 and later
+  (dagster 1.13.32 and later) need sqlglot 29 or newer. So `.[all]` resolves dagster up to 1.13.31; raising that
+  limit is a separate change. **Who must act:** anyone whose own code imports `dagster_embedded_elt` or
+  `dagster_sling`, and relied on this extra to install it, must now install `dagster-dlt` or `dagster-sling`
+  directly. A dependency was removed from the `orchestrator` extra; no signature, export or default changed, and
+  the declared minimums are unchanged (dagster 1.12.18 via the 0.28.18 libraries; the CI compat-floor job still
+  tests 1.10.19). The `_Context` test doubles in the dbt and DataHub connection tests also carry
+  `component_loc`, which dagster 1.13.30 and later read.
 
 - **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
   `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
