@@ -22,13 +22,18 @@ it back are named.
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
   `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
   `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
-  and exports no new name.
-- **Defaults:** one behaviour changed: a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
+  and exports no new name. `domain_broker.sql_minting` gains `MintingRefused` and `NO_DATABASE`.
+- **Defaults:** two behaviours changed. The domain broker refuses a Postgres ticket that names no `database`
+  instead of minting in the `postgres` database (see "Changed (behaviour)" below). And a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
   (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
   refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
   source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
+
+### Changed (behaviour): the Postgres minter refuses a ticket with no database
+
+**Behaviour change.** The domain broker now refuses a Postgres ticket with no `database` (at its top level or in its scope) with HTTP 500, `{"error": "no_database_coordinate"}`, before connecting. It used to mint the role in the `postgres` database, a wrong target with no error. No signature or default of an existing function changed; one class (`MintingRefused`) and one constant (`NO_DATABASE`) were added to `dag_tools.domain_broker.sql_minting`; no package export changed.
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 
