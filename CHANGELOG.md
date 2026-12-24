@@ -132,6 +132,14 @@ existing changes; every addition is listed in the Summary above.
   (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
   floor); nothing ran against a real ClickHouse server.
 
+- **`SQLIOManager.physical_coordinates()` (and the factory's) no longer returns `credentials`; it returns `database` as a
+  top-level coordinate, and `mode` is `mint-role` instead of `producer-credential-unprotected`.** No signature or export
+  changed; no default changed (the mixin's default `mode` for other database backends is still
+  `producer-credential-unprotected`). The returned ticket's keys are now exactly `source_type`, `physical_uri`, `mode`
+  and `database`, and a host configured with userinfo (`user@host`) is advertised without it. These are return-value
+  changes for anyone reading the ticket directly. The broker already dropped the credentials at load and keeps a
+  producer's `mode`, so a resolved ticket differs only in `mode`, and in `physical_uri` where the host carried userinfo.
+
 - **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
   at load.** The error names the pipeline, every table affected and the exact columns to add to its `select_columns`.
   The key or cursor may come from `table_config` or from `hints` (a string or a list; a dotted or JSON cursor path
