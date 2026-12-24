@@ -69,11 +69,13 @@ def test_the_job_gates_rather_than_reporting() -> None:
 def test_it_is_one_python_not_a_second_matrix() -> None:
     job = _job()
     assert "python" not in (job.get("strategy") or {}).get("matrix", {})
-    assert "--python 3.12" in _step(job, "Create venv")["run"]
+    assert "--python 3.12" in _step(job, "Install package with all extras from the lock")["run"]
 
 
 def test_it_installs_every_extra() -> None:
-    assert '-e ".[all]"' in _step(_job(), "Install package with all extras")["run"]
+    run = _step(_job(), "Install package with all extras from the lock")["run"]
+    assert "uv sync --locked" in run
+    assert "--extra all" in run
 
 
 def test_it_runs_the_whole_suite_with_the_venv_interpreter() -> None:
