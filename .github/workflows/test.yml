@@ -258,6 +258,8 @@ jobs:
       # image ship a bare `s3fs` for months. (The `orchestrator` extra
       # also floors s3fs, but it is unusable here: its
       # dagster-aws>=0.28.18 implies dagster>=1.12.18.)
+      # This job also holds the declared dlt floor (dlt 1.32.0, the first
+      # release with the ClickHouse primary-key fix that ReplacingMergeTree tables rely on).
       - name: Install with dagster pinned to the floor
         run: |
           uv pip install \
@@ -271,7 +273,7 @@ jobs:
             "acryl-datahub>=1.3.1,<1.4" \
             "acryl-datahub-dagster-plugin>=1.3.1,<1.4" \
             "connectorx" \
-            "dlt[clickhouse]" \
+            "dlt[clickhouse]==1.32.0" \
             "dagster-dlt==0.26.19"
 
       # s3fs/botocore are listed because a resolve under this much version
@@ -293,6 +295,9 @@ jobs:
           D=$(.venv/bin/python -c "import importlib.metadata as m; print(m.version('dagster-dlt'))")
           echo "dagster-dlt == $D"
           test "$D" = "0.26.19" || { echo "::error::expected dagster-dlt 0.26.19, got $D"; exit 1; }
+          L=$(.venv/bin/python -c "import importlib.metadata as m; print(m.version('dlt'))")
+          echo "dlt == $L"
+          test "$L" = "1.32.0" || { echo "::error::expected dlt 1.32.0, got $L"; exit 1; }
           # s3fs is asserted too: it silently resolved to 0.4.2 (2020) once
           # already, and the resulting failure named neither s3fs nor a
           # version. Anything pre-calver is wrong.
