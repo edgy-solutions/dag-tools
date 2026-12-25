@@ -152,8 +152,11 @@ gateway verifies the bearer's signature, expiry and exact issuer, and then:
 - A **service** token (claim starting `svc:`) may name a user only if the
   policy rail lists that service as a delegate for the route (the asset
   authorize route is `assets.authorize`). The list lives in the policy rail,
-  not in gateway configuration; until the gateway's rail reader is wired no
-  service is a delegate. A service not listed is refused with 403
+  not in gateway configuration: the gateway reads the committed delegate
+  file named by `GATEWAY_DELEGATES_FILE`, on every request, and only its
+  own rows of it (no `door`, or `door: gateway`). The service and the
+  route must match exactly. With the setting unset, or the file missing or
+  malformed, no service is a delegate. A service not listed is refused with 403
   `not_a_delegate`. A listed service must use `on_behalf_of`; the legacy
   header alone is refused with 403 `legacy_header`. A listed service that
   sends a blank `on_behalf_of` acts as itself.
