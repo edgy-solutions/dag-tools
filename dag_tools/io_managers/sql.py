@@ -533,6 +533,10 @@ def check_sql_targets(defs: dg.Definitions) -> None:
 
     Raises one ``SchemaNotResolved`` listing all of them. A partitioned asset
     is written under its partition key, a bare name, so it needs ``schema:``.
+
+    ``project_defs`` and the grist ingest component call this. A deployment
+    that builds its own ``Definitions`` and does not call it is refused at
+    the first write instead, and nothing is written.
     """
     resources = defs.resources or {}
     managers: Dict[int, SQLIOManager] = {}
