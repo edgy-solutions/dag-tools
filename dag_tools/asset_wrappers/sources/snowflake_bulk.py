@@ -225,7 +225,13 @@ def refuse_normalizer(where: str) -> None:
 
 
 def _stored_columns(table: str, fallback_naming: Any) -> Dict[str, Dict[str, Any]]:
-    """The stored dlt column hints of the table's destination table, in stored order."""
+    """The stored dlt column hints of the table's destination table, in stored order, without ``_dlt_`` columns."""
+    found = _stored_table_columns(table)
+    return {n: dict(h) for n, h in found.items() if h.get("data_type") and not n.startswith("_dlt_")}
+
+
+def _stored_table_columns(table: str) -> Dict[str, Dict[str, Any]]:
+    """Every stored dlt column hint of the table's destination table, ``_dlt_`` columns included."""
     try:
         schema = dlt.current.source_schema()
         resource = dlt.current.source().resources[table]
@@ -235,7 +241,24 @@ def _stored_columns(table: str, fallback_naming: Any) -> Dict[str, Dict[str, Any
     except (CurrentSourceNotAvailable, CurrentSourceSchemaNotAvailable):
         # Outside a dlt source there is no stored schema to protect; anything else is a bug and surfaces.
         return {}
-    return {n: dict(h) for n, h in found.items() if h.get("data_type") and not n.startswith("_dlt_")}
+    return {n: dict(h) for n, h in found.items()}
+
+
+def refuse_required_dlt_columns(table: str, stored: Mapping[str, Mapping[str, Any]]) -> None:
+    """Refuse an unload into a table that stores a ``_dlt_`` column as NOT NULL.
+
+    The unloaded file carries no ``_dlt_`` column, so the load would write NULL into it and fail.
+    A table gets such a column when its first loads went through the row normalizer, or through
+    the Parquet normalizer with its option to add dlt's load id or row id turned on.
+    """
+    required = [n for n, h in stored.items() if n.startswith("_dlt_") and h.get("nullable") is False]
+    if required:
+        raise ValueError(
+            f"table {table!r}: the stored table has {', '.join(repr(n) for n in required)} NOT NULL, "
+            "and a file from transport: unload has no value for it, so the load would fail. Use "
+            "transport: arrow for this table, or drop the table from the destination and from the "
+            "pipeline's stored schema before the first unload."
+        )
 
 
 def check_stored_types(table: str, columns: Sequence[PlannedColumn], stored: Mapping[str, Mapping[str, Any]]) -> None:
@@ -333,6 +356,11 @@ def _read(
     fallback_naming: Any,
 ) -> Iterator[Any]:
     fq = _qualified(cfg, table)
+    unload = spec is not None and getattr(spec, "transport", None) == "unload"
+    if unload:
+        # Before any warehouse statement: these refusals need only the settings and the stored schema.
+        refuse_normalizer(f"table {table!r}")
+        refuse_required_dlt_columns(table, _stored_table_columns(table))
     wanted = ", ".join(quote_ident(c) for c in select) if select else "*"
     columns = plan_columns(db.describe(f"SELECT {wanted} FROM {fq}"), _naming(fallback_naming))
     schema = planned_schema(columns)
@@ -355,9 +383,7 @@ def _read(
 
     loaded: Any = None
     first = True
-    unload = spec is not None and getattr(spec, "transport", None) == "unload"
     if unload:
-        refuse_normalizer(f"table {table!r}")
         stored_columns = _stored_columns(table, fallback_naming)
         check_stored_types(table, columns, stored_columns)
         order = list(stored_columns)

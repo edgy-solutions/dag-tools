@@ -83,7 +83,9 @@ file to dlt unread, in the destination table's column order (needed where Parque
 and `horizon_days` size the windows. The cursor is kept in dlt's incremental state layout, so `lookback_days`,
 `cursor_cap` and `load: window` act on it. Refused, naming pipeline, table and key: `row_filters`, `query_callback`,
 `include_blobs`, `table_prefix`, `ingest_runs`, `initial_value`, `unload` with a normalizer that adds `_dlt_` columns,
-and an `unload` type that conflicts with the stored one. Not verified by anyone against a real Snowflake account.
+an `unload` type that conflicts with the stored one, and an `unload` into a table that stores a `_dlt_` column NOT NULL
+(a table first loaded through a SQL source kind, or with such a normalizer on). The last is refused before any
+warehouse statement; before, the load failed after the unload. Not verified by anyone against a real Snowflake account.
 Opt-in `scripts/benchmark_snowflake_bulk.py` times the two transports. Signatures, exports and defaults: nothing
 existing changes; every addition is listed in the Summary above.
 
