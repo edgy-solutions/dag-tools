@@ -18,17 +18,27 @@ it back are named.
   (default empty) and `table_specs` (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and
   `window_delete`, then `transport`, `window_days` and `horizon_days` (all default `None`). `callback_for` gains the
   keyword `kind_note` (default `None`). `SourceKind` gains the class attributes `accepts_bulk_keys` (default `False`)
-  and `sql_refusal_note` (default `None`).
+  and `sql_refusal_note` (default `None`). `TableSpec` also gains `clickhouse` (default `None`), `DltAssetGroupConfig`
+  gains `clickhouse_options` (default empty) and `get_destination` gains `clickhouse_options` (default `False`).
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
   `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
   `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
-  and exports no new name.
-- **Defaults:** one behaviour changed: a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
+  and exports no new name. `domain_broker.sql_minting` gains `MintingRefused` and `NO_DATABASE`.
+  New modules `clickhouse_options` and `clickhouse_destination`, not exported.
+- **Defaults:** two behaviours changed. The domain broker refuses a Postgres ticket that names no `database`
+  instead of minting in the `postgres` database (see "Changed (behaviour)" below). And a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
   (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
   refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
-  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
+  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed. On SQL and
+  file tables, `table_config.<table>.clickhouse` (see Added).
+- **Dependencies:** the dlt floor rises from 1.23.0 to 1.32.0, and the lock moves to dlt 1.33.0.
+  `dagster-embedded-elt` leaves the `orchestrator` extra, and the lock moves to dagster 1.13.31 (see Changed).
+
+### Changed (behaviour): the Postgres minter refuses a ticket with no database
+
+**Behaviour change.** The domain broker now refuses a Postgres ticket with no `database`, or a blank one, at its top level or in its scope. It answers HTTP 500 before connecting, and the body on the wire is `{"detail": {"error": "no_database_coordinate"}}`. It used to mint the role in the `postgres` database, a wrong target with no error. No signature or default of an existing function changed; one class (`MintingRefused`) and one constant (`NO_DATABASE`) were added to `dag_tools.domain_broker.sql_minting`; no package export changed.
 
 ### Changed (behaviour): cursor tables are no longer replaced on every run
 
@@ -41,6 +51,13 @@ it back are named.
 **Duplicate risk.** A table that appends with a cursor keeps every version of a row whose cursor moves, so it can hold more than one row per key. Before, the replace hid this. If the table should hold one row per key, set `write_disposition: merge`. To check a table after upgrading: `SELECT <key>, count(*) FROM <table> GROUP BY <key> HAVING count(*) > 1`. `lookback_days` re-reads rows too, so on a table that appends without `load: window` it is now refused when the YAML loads, naming the table and the two ways out (`write_disposition: merge` with a `primary_key`, or `load: window`). `lookback_days` has not been in a release, so no released configuration is refused.
 
 **Signatures, exports and defaults:** no signature or export changed. The load of a cursor table that appends (including one with no `write_disposition`) changed, from replaced in full to appended from the cursor. `lookback_days` on a table that appends without `load: window` is refused at load; the key is new in this release.
+
+### Fixed
+
+- **On dagster 1.13.30 and later, building definitions with the project-defs entry point failed with
+  `'YamlDecl' object has no attribute 'path'`.** Dagster renamed the decl's `path` to `loc`. `dag_tools.project_defs`
+  now reads `loc` and falls back to `path`, so older dagster still works. A location that names no file (the tree
+  root) is shown by its own text instead of raising. No signature, export or default changed.
 
 ### Added: incremental settings on SQL tables
 
@@ -72,12 +89,106 @@ existing changes; every addition is listed in the Summary above.
 
 ### Added
 
+- **`table_config.<table>.clickhouse`: ClickHouse table options for a dlt pipeline (opt-in).** A block per table sets
+  how dlt creates it on a ClickHouse destination:
+
+  ```yaml
+  table_config:
+    events:
+      primary_key: [id]
+      clickhouse:
+        engine: shared_merge_tree      # merge_tree | shared_merge_tree | replicated_merge_tree
+        sort: [region, event_date, id] # ORDER BY
+        partition: "toYYYYMM(event_date)"
+        low_cardinality: [region, status] # text columns only
+        codecs: {payload: "ZSTD(3)"}
+        settings: {index_granularity: 8192}
+  ```
+
+  `low_cardinality` renders the column as `LowCardinality(String)`, or `LowCardinality(Nullable(String))` when it
+  is nullable (dlt's own wrapping would give `Nullable(LowCardinality(String))`, which ClickHouse rejects). A
+  pipeline with such a block gets a subclass of dlt's ClickHouse destination; a pipeline with none gets stock dlt,
+  and a test compares the CREATE and ALTER SQL of the two for an unhinted schema (byte-identical). Refused at load,
+  naming the pipeline, the table and the field: an unknown key in the block, an empty `sort`, `partition` or codec,
+  a block on a destination that is not ClickHouse or on a source kind other than the SQL and file sources, and a
+  `sort`, `low_cardinality` or `codecs` column that `select_columns` drops. Refused at run time, before anything is
+  created or loaded: a named column the source table does not have, and a `low_cardinality` column that is not
+  text. ClickHouse 24.3 and later. **Additive only**: a new optional `TableSpec.clickhouse` field and a new
+  `DltAssetGroupConfig.clickhouse_options` field (filled from `table_config`, not a YAML key of its own), a new
+  `clickhouse_options` argument on `get_destination` (default `False`), and two new modules,
+  `dag_tools.asset_wrappers.clickhouse_options` and `clickhouse_destination`. No existing signature, export or
+  default changed; with no block, behaviour and generated SQL are as before. Known limits:
+  - The options take effect only when dlt creates a table. The engine, ORDER BY and PARTITION BY of a table that
+    already exists are not changed and no ALTER is issued for them; one INFO line per such table says so. A column
+    dlt adds to an existing table is created with its codec and LowCardinality wrapper; a column that already
+    exists keeps its type.
+  - ReplacingMergeTree and a version column are not offered: the dlt release the lock pins does not support that
+    engine.
+  - For a file source the columns are not read before the run; a `low_cardinality` column that is not text is
+    refused by the destination client when it builds the table's SQL.
+  - Not verified by anyone against a real ClickHouse server. Nothing here was run against one: the SQL is what
+    dlt's job client generates without a connection, and the tests assert on it.
+
 - Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
 - Tests and CI only: the DataHub characterization gains a `dbt` job. dag-tools' dbt component runs without `datahub_config` (plain `dbt build`, no ingest of its own) beside the lineage component, so the baseline is what the sensor alone publishes for dbt assets on ClickHouse; DataHub's own `dbt` recipe then runs against that project's manifest and catalog, one row per setting, each rolled back. No signature, export or default changed; no URN or publication code changed.
+- Tests and CI only: the DataHub characterization gains a `clickhouse` job. ClickHouse is the only server: dag-tools writes two assets (one with a three-segment, mixed-case key) through its SQL IO manager with the `clickhousedb` protocol, the lineage component's sensor publishes, and only DataHub's ClickHouse recipe runs, one row per setting, each rolled back. The tables are created by the test, because `to_sql` cannot create a ClickHouse table. The first recordings show the two never join: dag-tools publishes the assets under `dagster` only (no `clickhouse` URN, as `clickhousedb` is not a mapped dialect), the recipe under `clickhouse`. On the compat-floor Dagster the lineage component does not load from a component.yaml (pydantic refuses a default with a `default_factory`); the new harness test skips on that error. No signature, export or default changed; no URN or publication code changed.
 - Tests and docs only: `test_broker_env_gap.py` records that with `DatahubLineageComponent`'s `env:` set, the catalog's URN takes that environment while the broker's `physical_urn_for` still derives PROD (the ADR-0002 gap). The `env` row in `docs/arch/components/datahub-lineage.md` says so. No signature, export or default changed; no URN code changed.
 - Tests and CI only: the DataHub characterization gains an `s3` job: SeaweedFS (not MinIO) holds two parquet folders, the dlt filesystem source loads them into ClickHouse, then dbt and the lineage sensor as in the postgres job, and DataHub's `s3` recipe runs over the same bucket row by row; the recipe venv gains the `s3` plugin. The first recordings show the two never join: dag-tools names the source `s3,<database>.<schema>/<table>` with no bucket, the recipe `s3,<bucket>/<path>`. No signature, export or default changed.
 
 ### Changed
+
+- **`dagster-embedded-elt` is removed from the `orchestrator` extra, and the lock now records dagster 1.13.31.**
+  The package has been deprecated upstream since 0.26: each of its modules only re-exports `dagster_dlt` or
+  `dagster_sling` and warns on import. dag-tools never imported it. Its last release pins `dagster==1.13.1`, which
+  held the lock there. `uv.lock` now moves dagster, dagit, dagster-cloud, dagster-cloud-cli, dagster-graphql,
+  dagster-pipes, dagster-shared and dagster-webserver to 1.13.31, and dagster-aws, dagster-dbt and dagster-dlt to
+  0.29.31, from 1.13.1 / 0.29.1. dagster-embedded-elt, dagster-sling, sling and sling-mac-arm64 leave the lock; no
+  other package changed. On Python 3.10 the lock stays at dagster 1.13.29 with the 0.29.29 libraries, the last
+  release that supports 3.10. What still limits it: the `datahub` extra keeps acryl-datahub and
+  acryl-datahub-dagster-plugin below 1.4, and those pin sqlglot 27.27.0, while dagster-dbt 0.29.32 and later
+  (dagster 1.13.32 and later) need sqlglot 29 or newer. So `.[all]` resolves dagster up to 1.13.31; raising that
+  limit is a separate change. **Who must act:** anyone whose own code imports `dagster_embedded_elt` or
+  `dagster_sling`, and relied on this extra to install it, must now install `dagster-dlt` or `dagster-sling`
+  directly. A dependency was removed from the `orchestrator` extra; no signature, export or default changed, and
+  the declared minimums are unchanged (dagster 1.12.18 via the 0.28.18 libraries; the CI compat-floor job still
+  tests 1.10.19). The `_Context` test doubles in the dbt and DataHub connection tests also carry
+  `component_loc`, which dagster 1.13.30 and later read.
+
+- **The required CI jobs now install from `uv.lock`, and one non-blocking job tries the newest versions.** The
+  `test` matrix, the Windows job, the dbt-to-DataHub end-to-end job and the push and pull-request runs of the dbt
+  adapter extras workflow use `uv sync --locked`, so they test the locked versions and fail if the lock is stale.
+  The weekly and manual runs of the adapter extras workflow, and the dagster compat-floor job, still resolve
+  fresh. A new `newest` job installs the newest versions and runs the full suite with `continue-on-error`, as an
+  early warning that never blocks a merge. The `_Context` test doubles in the dbt and DataHub connection tests
+  now carry `load_component_at_path` and `build_defs_at_path`, which dagster 1.12 reads, so 35 tests that failed
+  on the locked dagster 1.12.18 now pass at the dagster floor, the lock and the newest. CI and tests only: no
+  signature, export or default changed. The workflows use `astral-sh/setup-uv`, which installs the newest uv. No
+  minimum uv follows from the lock's revision 5: uv's docs say a revision change never makes an older uv error, and
+  the schema version is still 1.
+
+- **The dlt floor is now 1.32.0, and the lock is 1.33.0.** **Users on dlt below 1.32.0 must upgrade dlt**: the
+  resolver refuses to install this release next to an older dlt. **A dependency floor changed**; no dag-tools
+  signature, export or default changed. Evidence: dlt 1.24.0 is the first release that can create a ClickHouse
+  `ReplacingMergeTree` table with a version column (release notes item #3366, `replacing_merge_tree` in
+  `TTableEngineType`). From 1.24.0 through 1.33.0 dlt's release notes name no `ReplacingMergeTree` or `dedup_sort`
+  fix, and the engine code in dlt's ClickHouse client and `get_dedup_sort_tuple` are unchanged across those
+  releases (compared in each release's PyPI wheel). 1.32.0 is the floor because of a ClickHouse fix in its release
+  notes ("derive the primary key from the sort key when no primary key hint is set", in item #4536). Before 1.32.0,
+  a table with a sort key and no primary-key hint is created with `PRIMARY KEY tuple()`, and dlt's own comment says
+  an explicit empty primary key overrides the index ClickHouse derives from `ORDER BY`. From 1.32.0 dlt leaves out
+  the clause, so ClickHouse uses the sort key as the primary key. This matters for a `ReplacingMergeTree` table
+  whose dedup is keyed on the sort key; it does not change dedup itself, which follows `ORDER BY`. The table option
+  that uses the engine comes in a later change. Until then, tables whose rows get updated should use the merge load
+  (`write_disposition: merge` with a primary key). The full suite ran on dlt 1.33.0 (the lock) and on 1.32.0 (the
+  floor); nothing ran against a real ClickHouse server.
+
+- **`SQLIOManager.physical_coordinates()` (and the factory's) no longer returns `credentials`; it returns `database` as a
+  top-level coordinate, and `mode` is `mint-role` instead of `producer-credential-unprotected`.** No signature or export
+  changed; no default changed (the mixin's default `mode` for other database backends is still
+  `producer-credential-unprotected`). The returned ticket's keys are now exactly `source_type`, `physical_uri`, `mode`
+  and `database`, and a host configured with userinfo (`user@host`) is advertised without it. These are return-value
+  changes for anyone reading the ticket directly. The broker already dropped the credentials at load and keeps a
+  producer's `mode`, so a resolved ticket differs only in `mode`, and in `physical_uri` where the host carried userinfo.
 
 - **A `select_columns` that leaves out a table's primary key, merge key or incremental cursor now stops the pipeline
   at load.** The error names the pipeline, every table affected and the exact columns to add to its `select_columns`.

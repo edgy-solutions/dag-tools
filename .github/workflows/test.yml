@@ -65,33 +65,32 @@ jobs:
         with:
           version: v3.16.2
 
-      - name: Create venv
-        run: uv venv --python ${{ matrix.python }}
-
       # [all] fans out to orchestrator + datahub + worker + qual + broker
       # + dev. Installing the full set is the point: every partial install
       # turns real coverage into silent skips.
       #
-      # No override: `[all]` resolves on its own now that the datahub
-      # extra is capped below the sqlglot break. If that cap is ever
-      # raised past dagster-dbt's bound this step fails outright, which is
-      # the behaviour we want -- previously the conflict was papered over
-      # with a constraints file.
-      - name: Install package with all extras
-        run: uv pip install -e ".[all]"
+      # From the lock, not a fresh resolve: every run tests the versions
+      # `uv.lock` records, so a new upstream release cannot turn this job
+      # red on a commit that touched nothing. `--locked` fails the step if
+      # the lock no longer matches pyproject. The `newest` job below is
+      # the one that resolves fresh.
+      - name: Install package with all extras from the lock
+        run: uv sync --locked --extra all --python ${{ matrix.python }}
 
+      # An install on top of the synced environment, so it must not be
+      # followed by another sync (see "Run tests" below).
       - name: Install the floor pylance
         if: matrix.pylance
-        run: uv pip install "pylance==${{ matrix.pylance }}"
+        run: uv pip install --python .venv/bin/python "pylance==${{ matrix.pylance }}"
 
       - name: Show resolved versions
         run: |
           uv pip list | grep -Ei "^(dagster|deltalake|duckdb|polars|pyarrow|pandas|acryl|moto|typer|connectorx)" || true
 
       # .venv/bin/python directly, not `uv run`: `uv run` re-syncs the
-      # project environment from pyproject and would drop the extras
-      # installed above -- silently reintroducing the very skips this
-      # workflow exists to catch.
+      # project environment from the lock and would undo the pylance
+      # override installed above, so the floor rows would test the locked
+      # pylance and say nothing about the floor.
       - name: Run tests
         run: |
           set -o pipefail
@@ -164,11 +163,8 @@ jobs:
         with:
           version: v3.16.2
 
-      - name: Create venv
-        run: uv venv --python 3.12
-
-      - name: Install package with all extras
-        run: uv pip install -e ".[all]"
+      - name: Install package with all extras from the lock
+        run: uv sync --locked --extra all --python 3.12
 
       - name: Show resolved versions
         run: |
@@ -201,6 +197,52 @@ jobs:
           path: junit-windows-3.12.xml
           if-no-files-found: warn
           retention-days: 14
+
+  # Early warning, never a gate: the required jobs above install from
+  # `uv.lock`, so a new upstream release cannot reach them until someone
+  # updates the lock. This job resolves the NEWEST versions the extras allow
+  # and runs the full suite, so a release that breaks us shows up here
+  # first, while the lock still holds. `continue-on-error` keeps a red run
+  # from blocking a merge; read it, and update the lock or the code.
+  newest:
+    name: newest versions (early warning)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Install system build deps
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.16.2
+
+      - name: Create venv
+        run: uv venv --python 3.12
+
+      # A fresh resolve, deliberately not `uv sync`.
+      - name: Install the newest versions
+        run: uv pip install -e ".[all]"
+
+      - name: Show resolved versions
+        run: uv pip list | grep -Ei "^(dagster|dagster-dlt|dlt|deltalake|duckdb|polars|pyarrow|pandas|acryl)" || true
+
+      - name: Print the versions under test
+        run: |
+          for P in dagster dagster-dlt dlt; do
+            echo "$P == $(.venv/bin/python -c "import importlib.metadata as m; print(m.version('$P'))")"
+          done
+
+      # .venv/bin/python, not `uv run`, which would re-sync from the lock.
+      - name: Run tests
+        run: .venv/bin/python -m pytest dag_tools_tests -q --no-header -rs
 
   dagster-floor:
     name: dagster 1.10.19 (compat floor)
@@ -258,6 +300,8 @@ jobs:
       # image ship a bare `s3fs` for months. (The `orchestrator` extra
       # also floors s3fs, but it is unusable here: its
       # dagster-aws>=0.28.18 implies dagster>=1.12.18.)
+      # This job also holds the declared dlt floor (dlt 1.32.0, the first
+      # release with the ClickHouse primary-key fix that ReplacingMergeTree tables rely on).
       - name: Install with dagster pinned to the floor
         run: |
           uv pip install \
@@ -271,7 +315,7 @@ jobs:
             "acryl-datahub>=1.3.1,<1.4" \
             "acryl-datahub-dagster-plugin>=1.3.1,<1.4" \
             "connectorx" \
-            "dlt[clickhouse]" \
+            "dlt[clickhouse]==1.32.0" \
             "dagster-dlt==0.26.19"
 
       # s3fs/botocore are listed because a resolve under this much version
@@ -293,6 +337,9 @@ jobs:
           D=$(.venv/bin/python -c "import importlib.metadata as m; print(m.version('dagster-dlt'))")
           echo "dagster-dlt == $D"
           test "$D" = "0.26.19" || { echo "::error::expected dagster-dlt 0.26.19, got $D"; exit 1; }
+          L=$(.venv/bin/python -c "import importlib.metadata as m; print(m.version('dlt'))")
+          echo "dlt == $L"
+          test "$L" = "1.32.0" || { echo "::error::expected dlt 1.32.0, got $L"; exit 1; }
           # s3fs is asserted too: it silently resolved to 0.4.2 (2020) once
           # already, and the resulting failure named neither s3fs nor a
           # version. Anything pre-calver is wrong.
@@ -344,11 +391,8 @@ jobs:
       - name: Install system build deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unixodbc-dev
 
-      - name: Create venv
-        run: uv venv --python 3.12
-
-      - name: Install package with all extras
-        run: uv pip install -e ".[all]"
+      - name: Install package with all extras from the lock
+        run: uv sync --locked --extra all --python 3.12
 
       - name: Show resolved versions
         run: uv pip list | grep -Ei "^(dagster-dbt|dbt-core|dbt-postgres|acryl-datahub)" || true
@@ -387,11 +431,11 @@ jobs:
   # Nothing asked that until now, and the lockfile went stale for three
   # releases: #60 added dependencies and left the lock behind, and #63 is
   # what brought it back in line -- as a side effect of unrelated work,
-  # noticed by a person rather than by CI. A stale lock is silent in every
-  # job in this file, because none of them install from it: the suite
-  # resolves fresh (`uv pip install -e ".[all]"`), so the lock can describe
-  # a different dependency set than the one the tests actually ran against,
-  # indefinitely. Whoever installs with `uv sync` gets that other set.
+  # noticed by a person rather than by CI. The test, Windows and
+  # end-to-end jobs now install with `uv sync --locked`, which also fails
+  # on a stale lock; this job stays as the one that names the question and
+  # runs without installing anything. The `newest` and compat-floor jobs
+  # resolve fresh on purpose.
   #
   # `uv lock --check` answers exactly that question and changes nothing: it
   # exits 0 when the lock is current and 1 naming `uv lock` as the fix when

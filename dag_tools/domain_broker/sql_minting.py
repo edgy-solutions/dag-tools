@@ -57,6 +57,19 @@ class MintingError(RuntimeError):
     """Minting failed, with the cause named. Never returns a partial credential."""
 
 
+class MintingRefused(MintingError):
+    """A refusal decided from the ticket, not an outage; the broker reports its reason."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+NO_DATABASE = "no_database_coordinate"
+"""The Postgres refusal reason for a ticket naming no database. A token: it is
+the whole of the refusal body."""
+
+
 def _privilege_hint(engine: str, admin_user: Optional[str], exc: Exception) -> str:
     """Turn "permission denied" into the grant that fixes it.
 
@@ -271,13 +284,23 @@ def mint_postgres(
     inert and the role would see every row while looking constrained. That case
     RAISES rather than issuing a credential, because a silently-wider grant is
     the exact defect being fixed.
+
+    THE DATABASE IS A REQUIRED COORDINATE, from the ticket or its scope. A
+    silent default would re-point the grant at the wrong database with no error,
+    so a ticket naming none raises ``MintingRefused`` before any connection.
     """
     import psycopg2
 
     authz = authz or {}
     schema = _ident(scope.get("schema") or "public", "schema")
     table = _ident(scope["table"], "table")
-    database = coordinates.get("database") or scope.get("database") or "postgres"
+    database = coordinates.get("database") or scope.get("database")
+    if not database:
+        raise MintingRefused(
+            NO_DATABASE,
+            f"refused ({NO_DATABASE}): the ticket names no 'database', at its top "
+            "level or in its scope.",
+        )
     host = scope["host"]
     port = int(scope.get("port") or 5432)
 
