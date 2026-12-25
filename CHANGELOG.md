@@ -26,8 +26,11 @@ it back are named.
   `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
   `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
   and exports no new name. `domain_broker.sql_minting` gains `MintingRefused` and `NO_DATABASE`.
-  New modules `clickhouse_options` and `clickhouse_destination`, not exported.
-- **Defaults:** two behaviours changed. The domain broker refuses a Postgres ticket that names no `database`
+  New modules `clickhouse_options` and `clickhouse_destination`, not exported. New module
+  `central_gateway.delegates` (`is_gateway_delegate`, `load_gateway_grants`), not exported; `central_gateway.identity`
+  loses the private flag `_rail_warned`.
+- **Defaults:** three behaviours changed. The gateway's default delegate seam reads the committed delegate list named by
+  `GATEWAY_DELEGATES_FILE` instead of answering no for every service (see "Changed (behaviour)" below). The domain broker refuses a Postgres ticket that names no `database`
   instead of minting in the `postgres` database (see "Changed (behaviour)" below). And a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
@@ -37,6 +40,12 @@ it back are named.
   file tables, `table_config.<table>.clickhouse` (see Added).
 - **Dependencies:** the dlt floor rises from 1.23.0 to 1.32.0, and the lock moves to dlt 1.33.0.
   `dagster-embedded-elt` leaves the `orchestrator` extra, and the lock moves to dagster 1.13.31 (see Changed).
+
+### Changed (behaviour): the gateway reads its delegate rows from the committed list
+
+**Behaviour change.** Under `enforce`, a verified service token (`svc:`) naming a person used to be refused `not_a_delegate` always, because the delegate seam was a placeholder that answered no. The default seam, `identity.is_delegate`, now asks `delegates.is_gateway_delegate`, which reads the YAML file named by `GATEWAY_DELEGATES_FILE` on every call. It reads only the rows of `gateway_delegates:` with no `door` or with `door: gateway`; a row of another door never grants here. The service and the route must match exactly, and a route counts only if `gateway_routes.json` marks it `delegate_rows_may_name`, so a row for `assets.authorize` grants nothing on `assets.list`. An unset setting or a missing file grants nothing, at WARNING; an unreadable or malformed file grants nothing, at ERROR with the exception type and a reason code, never row content, and one bad row empties the whole file. The reader never raises.
+
+Who is affected: a gateway under `enforce` whose `GATEWAY_DELEGATES_FILE` names a list with gateway rows. Its listed services can now name a person on the listed routes. A gateway with the setting unset behaves as before (no service is a delegate), with one WARNING in place of the old ERROR. Under `observe` nothing a caller sees changes. To check before upgrading, read the file the setting names and its rows with no `door` or `door: gateway`: those are the grants. No signature or default of an existing function changed; `identity.is_delegate` keeps its name and signature. The gateway image now installs `pyyaml`.
 
 ### Changed (behaviour): the Postgres minter refuses a ticket with no database
 
