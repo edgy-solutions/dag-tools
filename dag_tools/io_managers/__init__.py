@@ -40,6 +40,8 @@ _LAZY_EXPORTS = {
     "SQLConfig": ("sql", "SQLConfig"),
     "SQLIOManager": ("sql", "SQLIOManager"),
     "ConfigurableSQLIOManager": ("sql", "ConfigurableSQLIOManager"),
+    "SchemaNotResolved": ("sql", "SchemaNotResolved"),
+    "check_sql_targets": ("sql", "check_sql_targets"),
     "get_source_fn_default": ("sql", "get_source_fn_default"),
     "set_source_fn_for_asset_class": ("sql", "set_source_fn_for_asset_class"),
     "DeltaIOManager": ("delta", "DeltaIOManager"),

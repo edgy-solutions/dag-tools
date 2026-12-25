@@ -69,6 +69,9 @@ NO_DATABASE = "no_database_coordinate"
 """The Postgres refusal reason for a ticket naming no database. A token: it is
 the whole of the refusal body."""
 
+NO_SCHEMA = "no_schema_coordinate"
+"""The Postgres refusal reason for a scope naming no schema."""
+
 
 def _privilege_hint(engine: str, admin_user: Optional[str], exc: Exception) -> str:
     """Turn "permission denied" into the grant that fixes it.
@@ -288,11 +291,11 @@ def mint_postgres(
     THE DATABASE IS A REQUIRED COORDINATE, from the ticket or its scope. A
     silent default would re-point the grant at the wrong database with no error,
     so a ticket naming none raises ``MintingRefused`` before any connection.
+    The schema, from the scope, is required the same way.
     """
     import psycopg2
 
     authz = authz or {}
-    schema = _ident(scope.get("schema") or "public", "schema")
     table = _ident(scope["table"], "table")
     database = coordinates.get("database") or scope.get("database")
     if not database:
@@ -301,6 +304,12 @@ def mint_postgres(
             f"refused ({NO_DATABASE}): the ticket names no 'database', at its top "
             "level or in its scope.",
         )
+    if not str(scope.get("schema") or "").strip():
+        raise MintingRefused(
+            NO_SCHEMA,
+            f"refused ({NO_SCHEMA}): the ticket's scope names no 'schema'.",
+        )
+    schema = _ident(scope["schema"], "schema")
     host = scope["host"]
     port = int(scope.get("port") or 5432)
 

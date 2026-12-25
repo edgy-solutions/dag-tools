@@ -40,7 +40,11 @@ from dagster.components import Component, ComponentLoadContext
 from dagster.components.resolved.base import Resolvable
 from dagster.components.resolved.model import Model, Resolver
 
-from dag_tools.io_managers.sql import ConfigurableSQLIOManager, SQLConfig
+from dag_tools.io_managers.sql import (
+    ConfigurableSQLIOManager,
+    SQLConfig,
+    check_sql_targets,
+)
 from dag_tools.resources.grist import GristConfig, GristResource
 from .discovery import discover_tables, normalize_identifier
 
@@ -205,7 +209,7 @@ class GristIngestComponent(Component, Resolvable, Model):
                 ],
             )
 
-        return Definitions(
+        defs = Definitions(
             assets=[grist_ingest],
             jobs=[ingest_job],
             sensors=[grist_sensor],
@@ -216,3 +220,5 @@ class GristIngestComponent(Component, Resolvable, Model):
                 ),
             },
         )
+        check_sql_targets(defs)
+        return defs
