@@ -18,18 +18,21 @@ it back are named.
   (default empty) and `table_specs` (default empty), and `TableSpec` gains `lookback_days`, `cursor_cap`, `load` and
   `window_delete`, then `transport`, `window_days` and `horizon_days` (all default `None`). `callback_for` gains the
   keyword `kind_note` (default `None`). `SourceKind` gains the class attributes `accepts_bulk_keys` (default `False`)
-  and `sql_refusal_note` (default `None`).
+  and `sql_refusal_note` (default `None`). `TableSpec` also gains `clickhouse` (default `None`), `DltAssetGroupConfig`
+  gains `clickhouse_options` (default empty) and `get_destination` gains `clickhouse_options` (default `False`).
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
   `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
   `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
   and exports no new name. `domain_broker.sql_minting` gains `MintingRefused` and `NO_DATABASE`.
+  New modules `clickhouse_options` and `clickhouse_destination`, not exported.
 - **Defaults:** two behaviours changed. The domain broker refuses a Postgres ticket that names no `database`
   instead of minting in the `postgres` database (see "Changed (behaviour)" below). And a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
   (see below); on `snowflake_bulk` tables, `transport`, `window_days` and `horizon_days`, which every other source kind
   refuses, `RestateDltSyncComponent` included. `RestateDltSyncComponent` now raises at `build_defs` for a `snowflake_bulk`
-  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed.
+  source (naming the component, the kind and `DltPipelineComponent`); no signature or export of it changed. On SQL and
+  file tables, `table_config.<table>.clickhouse` (see Added).
 - **Dependencies:** the dlt floor rises from 1.23.0 to 1.32.0, and the lock moves to dlt 1.33.0.
   `dagster-embedded-elt` leaves the `orchestrator` extra, and the lock moves to dagster 1.13.31 (see Changed).
 
@@ -83,6 +86,46 @@ Opt-in `scripts/benchmark_snowflake_bulk.py` times the two transports. Signature
 existing changes; every addition is listed in the Summary above.
 
 ### Added
+
+- **`table_config.<table>.clickhouse`: ClickHouse table options for a dlt pipeline (opt-in).** A block per table sets
+  how dlt creates it on a ClickHouse destination:
+
+  ```yaml
+  table_config:
+    events:
+      primary_key: [id]
+      clickhouse:
+        engine: shared_merge_tree      # merge_tree | shared_merge_tree | replicated_merge_tree
+        sort: [region, event_date, id] # ORDER BY
+        partition: "toYYYYMM(event_date)"
+        low_cardinality: [region, status] # text columns only
+        codecs: {payload: "ZSTD(3)"}
+        settings: {index_granularity: 8192}
+  ```
+
+  `low_cardinality` renders the column as `LowCardinality(String)`, or `LowCardinality(Nullable(String))` when it
+  is nullable (dlt's own wrapping would give `Nullable(LowCardinality(String))`, which ClickHouse rejects). A
+  pipeline with such a block gets a subclass of dlt's ClickHouse destination; a pipeline with none gets stock dlt,
+  and a test compares the CREATE and ALTER SQL of the two for an unhinted schema (byte-identical). Refused at load,
+  naming the pipeline, the table and the field: an unknown key in the block, an empty `sort`, `partition` or codec,
+  a block on a destination that is not ClickHouse or on a source kind other than the SQL and file sources, and a
+  `sort`, `low_cardinality` or `codecs` column that `select_columns` drops. Refused at run time, before anything is
+  created or loaded: a named column the source table does not have, and a `low_cardinality` column that is not
+  text. ClickHouse 24.3 and later. **Additive only**: a new optional `TableSpec.clickhouse` field and a new
+  `DltAssetGroupConfig.clickhouse_options` field (filled from `table_config`, not a YAML key of its own), a new
+  `clickhouse_options` argument on `get_destination` (default `False`), and two new modules,
+  `dag_tools.asset_wrappers.clickhouse_options` and `clickhouse_destination`. No existing signature, export or
+  default changed; with no block, behaviour and generated SQL are as before. Known limits:
+  - The options take effect only when dlt creates a table. The engine, ORDER BY and PARTITION BY of a table that
+    already exists are not changed and no ALTER is issued for them; one INFO line per such table says so. A column
+    dlt adds to an existing table is created with its codec and LowCardinality wrapper; a column that already
+    exists keeps its type.
+  - ReplacingMergeTree and a version column are not offered: the dlt release the lock pins does not support that
+    engine.
+  - For a file source the columns are not read before the run; a `low_cardinality` column that is not text is
+    refused by the destination client when it builds the table's SQL.
+  - Not verified by anyone against a real ClickHouse server. Nothing here was run against one: the SQL is what
+    dlt's job client generates without a connection, and the tests assert on it.
 
 - Tests and CI only: new workflow `datahub-characterization.yml` (read-only permissions) records, per platform and on the oldest and current DataHub server, what dag-tools publishes today and what each of DataHub's own recipe settings adds beside it (`dag_tools_tests/datahub_characterization/`, recordings in `recorded/`). A difference from a recording means "changed", not "wrong". No signature, export or default changed; no URN or publication code changed.
 - Tests and CI only: the DataHub characterization gains a `dbt` job. dag-tools' dbt component runs without `datahub_config` (plain `dbt build`, no ingest of its own) beside the lineage component, so the baseline is what the sensor alone publishes for dbt assets on ClickHouse; DataHub's own `dbt` recipe then runs against that project's manifest and catalog, one row per setting, each rolled back. No signature, export or default changed; no URN or publication code changed.

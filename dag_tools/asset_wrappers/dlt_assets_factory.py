@@ -28,6 +28,7 @@ from dagster import (
 from dagster_dlt.translator import DagsterDltTranslator, DltResourceTranslatorData
 from dag_tools.asset_wrappers.dlt_heal import HealSettings
 from dag_tools.components.datahub_lineage import get_datahub_metadata
+from dag_tools.asset_wrappers.clickhouse_options import ClickHouseTableOptions
 
 
 # dlt's `FileSystemCredentials` is a typing.Union, not a class, so it cannot be
@@ -167,6 +168,15 @@ class TableSpec(BaseModel):
         description=(
             "``snowflake_bulk`` sources only, with ``window_days``: rows past today plus "
             "this many days are read in one final open-ended window instead of many empty ones."
+        ),
+    )
+
+    clickhouse: Optional[ClickHouseTableOptions] = PydanticField(
+        default=None,
+        description=(
+            "ClickHouse table options (engine, sort, partition, low_cardinality, codecs, "
+            "settings), applied when dlt creates the table. Absent means today's behaviour "
+            "exactly. Refused on a destination that is not ClickHouse."
         ),
     )
 
@@ -443,6 +453,13 @@ class DltAssetGroupConfig(BaseModel):
     )
     hints: Dict[str, Any] = PydanticField(
         default_factory=dict, description="Source table hints (e.g., incremental cursors, primary keys)."
+    )
+    clickhouse_options: Dict[str, ClickHouseTableOptions] = PydanticField(
+        default_factory=dict,
+        description=(
+            "Per-table ClickHouse options, filled by the components from "
+            "``table_config.<table>.clickhouse``. Not a YAML key of its own."
+        ),
     )
     incremental_settings: Dict[str, TableSpec] = PydanticField(
         default_factory=dict,

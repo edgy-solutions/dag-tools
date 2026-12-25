@@ -17,6 +17,10 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
     heal_exclusions,
     build_table_hints,
 )
+from dag_tools.asset_wrappers.clickhouse_options import (
+    check_clickhouse_blocks,
+    collect_clickhouse_options,
+)
 from dag_tools.asset_wrappers.row_filters import callback_for
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
 from dag_tools.utils.settings import Settings
@@ -135,6 +139,7 @@ class DltPipelineComponent(Component, Resolvable, Model):
             raw_heal = pipeline_attrs.pop("heal", None)
             heal = HealSettings.model_validate(raw_heal) if raw_heal is not None else None
 
+            check_clickhouse_blocks(pipeline_key, raw_table_config)
             table_config: Dict[str, TableSpec] = {
                 name: TableSpec.model_validate(spec)
                 for name, spec in raw_table_config.items()
@@ -148,6 +153,11 @@ class DltPipelineComponent(Component, Resolvable, Model):
                     f"sources or drop the config -- a silently-unused index and "
                     f"cursor reads as configured when it is not."
                 )
+            clickhouse_options = collect_clickhouse_options(
+                pipeline_key, table_config, pipeline_attrs.get("select_columns")
+            )
+            if clickhouse_options:
+                pipeline_attrs["clickhouse_options"] = clickhouse_options
             if table_config:
                 pipeline_attrs["hints"] = build_table_hints(
                     table_config, pipeline_attrs.pop("hints", None) or {}
