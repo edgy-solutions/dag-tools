@@ -537,6 +537,9 @@ def check_sql_targets(defs: dg.Definitions) -> None:
     ``project_defs`` and the grist ingest component call this. A deployment
     that builds its own ``Definitions`` and does not call it is refused at
     the first write instead, and nothing is written.
+
+    Not walked: a source asset this io manager reads is refused at its first
+    read, and an op output is refused at its write (asset outputs only).
     """
     resources = defs.resources or {}
     managers: Dict[int, SQLIOManager] = {}
@@ -549,7 +552,9 @@ def check_sql_targets(defs: dg.Definitions) -> None:
             try:
                 io_key = assets_def.get_io_manager_key_for_asset_key(key)
             except Exception as exc:  # noqa: BLE001 - unmappable is a refusal
-                failures.append(f"asset {name}: no io manager key could be found ({exc}).")
+                failures.append(
+                    # The type only, as below.
+                    f"asset {name}: no io manager key could be found ({type(exc).__name__}).")
                 continue
             resource = assets_def.resource_defs.get(io_key, resources.get(io_key))
             try:

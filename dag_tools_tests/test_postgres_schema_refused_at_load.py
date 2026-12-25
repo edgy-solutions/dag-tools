@@ -385,3 +385,64 @@ def test_a_partition_resolves_through_the_configured_resolver(
         return FRAME
 
     check_sql_targets(dg.Definitions(assets=[berths], resources={"io_manager": manager}))
+
+
+# Not checked at load: refused at the first write or read -------------------
+
+@pytest.mark.parametrize("schema", [None, "harbour"])
+def test_an_op_output_is_refused_at_the_write(
+    schema: Optional[str], writes: List[Tuple[Optional[str], str]]
+) -> None:
+    # This io manager writes asset outputs only, as before: an op output has no
+    # asset key, so it is refused at the write with or without a schema.
+    @dg.op(out=dg.Out(io_manager_key="pg"))
+    def berths() -> pd.DataFrame:
+        return FRAME
+
+    @dg.job(resource_defs={"pg": _manager(schema)})
+    def harbour_job() -> None:
+        berths()
+
+    check_sql_targets(dg.Definitions(jobs=[harbour_job]))
+    result = harbour_job.execute_in_process(raise_on_error=False)
+    assert not result.success
+    assert writes == []
+    failure = result.failure_data_for_node("berths")
+    assert failure is not None and failure.error.cls_name == "DagsterInvariantViolationError"
+
+
+def test_a_source_asset_is_refused_at_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    queries: List[str] = []
+    monkeypatch.setattr(
+        "dag_tools.io_managers.sql.cx.read_sql",
+        lambda query, conn: queries.append(query) or FRAME,
+    )
+    berths = dg.SourceAsset(key="berths", io_manager_key="pg")
+
+    @dg.asset(io_manager_key="mem")
+    def moorings(berths: pd.DataFrame) -> pd.DataFrame:
+        return berths
+
+    resources = {"pg": _manager(), "mem": dg.InMemoryIOManager()}
+    check_sql_targets(dg.Definitions(assets=[berths, moorings], resources=resources))
+    result = dg.materialize([berths, moorings], resources=resources, raise_on_error=False)
+    assert not result.success
+    assert queries == []
+    failure = result.failure_data_for_node("moorings")
+    assert failure is not None and failure.error.cause.cls_name == "SchemaNotResolved"
+
+
+def test_a_missing_io_manager_key_is_refused_without_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @dg.asset
+    def berths() -> pd.DataFrame:
+        return FRAME
+
+    def no_key(self: Any, key: Any) -> str:
+        raise KeyError("harbour-secret")
+
+    monkeypatch.setattr(dg.AssetsDefinition, "get_io_manager_key_for_asset_key", no_key)
+    message = _refusal(_defs([berths]))
+    assert message == 'asset ["berths"]: no io manager key could be found (KeyError).'
+    assert "harbour-secret" not in message

@@ -174,7 +174,7 @@ existing changes; every addition is listed in the Summary above.
   verified by anyone against a real Oracle, MSSQL or Snowflake
   server.
 - **Behaviour change.** **A Postgres `SQLIOManager` must name its schema.** Loading the definitions refuses any asset
-  whose target resolves no schema. The error names the asset and the line to add.
+  whose target resolves no schema. The error names the asset and the line to add. Two things are not checked at load. A source asset read through a Postgres io manager with no schema is refused at its first read, before any query. An op's output is refused at its write with or without a schema, because this io manager writes asset outputs only, as before. Nothing is written or read in either case.
   Affected: a Postgres io manager with no `schema:` that writes an asset by a bare name, a grist ingest among them.
   Before upgrading: check that each Postgres io manager's config has `schema:`, or load the definitions with the new
   version and read the error.
