@@ -30,6 +30,10 @@ from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
 from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig, refuse_bulk_keys
 from dag_tools.asset_wrappers.source_kinds import resolve_source_kind
 
+from dag_tools.asset_wrappers.clickhouse_options import (
+    check_clickhouse_blocks,
+    collect_clickhouse_options,
+)
 from .config import ControlTableSpec, MeiTableSpec, TableSpec
 from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
 # Lifted to the shared dlt factory; re-exported because dlt_dev.loader and
@@ -443,6 +447,7 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
             raw_control = pipeline_attrs.pop("control_table", None)
             raw_mei = pipeline_attrs.pop("mei_table", None)
 
+            check_clickhouse_blocks(pipeline_key, raw_table_config)
             table_config: Dict[str, TableSpec] = {
                 name: TableSpec.model_validate(spec)
                 for name, spec in raw_table_config.items()
@@ -502,6 +507,11 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
             )
             if incremental_settings:
                 pipeline_attrs["incremental_settings"] = incremental_settings
+            clickhouse_options = collect_clickhouse_options(
+                pipeline_key, table_config, pipeline_attrs.get("select_columns")
+            )
+            if clickhouse_options:
+                pipeline_attrs["clickhouse_options"] = clickhouse_options
 
             pydantic_config = DltAssetGroupConfig(
                 name=pipeline_attrs.pop("name", pipeline_key),
