@@ -22,8 +22,10 @@ it back are named.
 - **Exports:** none added to or removed from the package exports. `dlt_assets_factory` gains the module-level function
   `build_incremental_settings`, then `BULK_KEYS` and `refuse_bulk_keys`. New modules `snowflake_plan`,
   `snowflake_windows` and `sources/snowflake_bulk`; `asset_wrappers/__init__.py` imports the last so the kind registers,
-  and exports no new name. `domain_broker.sql_minting` gains `MintingRefused` and `NO_DATABASE`.
-- **Defaults:** two behaviours changed. The domain broker refuses a Postgres ticket that names no `database`
+  and exports no new name. `domain_broker.sql_minting` gains `MintingRefused`, `NO_DATABASE` and `NO_SCHEMA`. `dag_tools.io_managers` gains the exports
+  `check_sql_targets` and `SchemaNotResolved` (see "Changed (behaviour)" below).
+- **Defaults:** three behaviours changed. A Postgres target with no schema is refused: no implicit `public` in the
+  advertisement, the write or the minter (see "Changed (behaviour)" below). The domain broker refuses a Postgres ticket that names no `database`
   instead of minting in the `postgres` database (see "Changed (behaviour)" below). And a SQL table with a `cursor` that appends (set, or with no `write_disposition`) is
   no longer replaced in full on every run (see "Changed (behaviour)" below). Without the incremental keys and without a cursor a table loads as before.
 - **New optional keys:** on SQL tables, `table_config.<table>.lookback_days`, `cursor_cap`, `load` and `window_delete`
@@ -171,6 +173,17 @@ existing changes; every addition is listed in the Summary above.
   adapter, so they stay on the map alone; non-SQL source kinds are untouched. Tested on SQLite and DuckDB only. Not
   verified by anyone against a real Oracle, MSSQL or Snowflake
   server.
+- **Behaviour change.** **A Postgres `SQLIOManager` must name its schema.** Loading the definitions refuses any asset
+  whose target resolves no schema. The error names the asset and the line to add.
+  Affected: a Postgres io manager with no `schema:` that writes an asset by a bare name, a grist ingest among them.
+  Before upgrading: check that each Postgres io manager's config has `schema:`, or load the definitions with the new
+  version and read the error.
+  A deployment that builds its own `Definitions` is checked at load only if it calls `check_sql_targets(defs)`;
+  otherwise the same refusal comes at the first write, and nothing is written.
+- **Behaviour change.** **The broker refuses a Postgres ticket whose scope names no schema** (`no_schema_coordinate`,
+  HTTP 500, before connecting). It no longer fills `public`.
+  No existing signature changed. Exports added: `check_sql_targets` and `SchemaNotResolved`. Constant added:
+  `NO_SCHEMA`. Defaults changed: no implicit `public` in the advertisement, the write or the minter.
 
 ## 0.26.0 — 2026-12-20
 

@@ -45,11 +45,13 @@ the broker skips them rather than silently advertising a backend the
 client can't actually use.
 """
 
+import json
 import logging
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 import connectorx as cx
+import dagster as dg
 from dagster import (
     Config,
     ConfigurableIOManagerFactory,
@@ -86,6 +88,15 @@ _DIALECT_TO_SOURCE_TYPE: Dict[str, str] = {
     "postgresql": "postgres",
     "clickhouse": "clickhouse",
 }
+
+
+class SchemaNotResolved(ValueError):
+    """A Postgres target that names no schema."""
+
+
+def _is_postgres(protocol: str) -> bool:
+    # ``postgresql+psycopg2`` writes through SQLAlchemy to Postgres too.
+    return protocol.split("+", 1)[0] in ("postgres", "postgresql")
 
 
 def get_source_fn_default(path: Sequence[str]) -> str:
@@ -241,6 +252,20 @@ class SQLIOManager(MeshPublishable, IOManager):
             return self._default_schema, parts[0]
         return parts[0], ".".join(parts[1:])
 
+    def resolve_target(self, path: Sequence[str]) -> Tuple[Optional[str], str]:
+        """The (schema, table) that ``path`` is read from, written to and advertised as.
+
+        Postgres must resolve a schema: without one the server's ``search_path``
+        would choose, so ``SchemaNotResolved`` is raised.
+        """
+        schema, table = self._split_source(self._get_source_fn(path))
+        if _is_postgres(self._config.protocol) and not (schema or "").strip():
+            raise SchemaNotResolved(
+                f"SQL target for {json.dumps(list(path))} names no schema. "
+                'Add "schema: <name>" under the io manager\'s config.'
+            )
+        return schema, table
+
     def handle_an_output(
         self, context: OutputContext, obj: pd.DataFrame, path: Sequence[str]
     ) -> None:
@@ -248,12 +273,10 @@ class SQLIOManager(MeshPublishable, IOManager):
 
         ``path`` is the asset key path (or, for partitioned assets, the
         partition key wrapped in a list — see ``handle_output``). It
-        flows through the configured source resolver to produce a
-        ``"schema.table"`` string, which is then split into the
-        ``pandas.to_sql`` ``schema`` / ``name`` arguments.
+        flows through ``resolve_target`` to produce the ``pandas.to_sql``
+        ``schema`` / ``name`` arguments.
         """
-        source = self._get_source_fn(path)
-        schema, table = self._split_source(source)
+        schema, table = self.resolve_target(path)
         obj.to_sql(
             name=table, schema=schema, con=self._con, if_exists=self.write_style
         )
@@ -351,7 +374,13 @@ class SQLIOManager(MeshPublishable, IOManager):
         select = metadata.get("select", "*")
         where_clause = metadata.get("where")
         where = f"WHERE {where_clause}" if where_clause else ""
-        source = self._get_source_fn(context.asset_key.path)
+        path = context.asset_key.path
+        schema, _ = self.resolve_target(path)
+        source = self._get_source_fn(path)
+        # An unqualified Postgres source would follow search_path. Quoted, as
+        # to_sql quotes the schema it writes.
+        if _is_postgres(self._config.protocol) and "." not in source:
+            source = f'"{schema}".{source}'
         return cx.read_sql(
             query=f"SELECT {select} FROM {source} {where}", conn=self._con
         )
@@ -371,8 +400,15 @@ class SQLIOManager(MeshPublishable, IOManager):
         source_type = _DIALECT_TO_SOURCE_TYPE.get(self._config.protocol)
         if not source_type:
             return None
-        source = self._get_source_fn(asset_key_path)
-        schema, table = self._split_source(source)
+        try:
+            schema, table = self.resolve_target(asset_key_path)
+        except SchemaNotResolved as exc:
+            logger.warning(
+                "not advertising %s: %s", json.dumps(list(asset_key_path)), exc
+            )
+            return None
+        if source_type != "postgres":
+            schema = schema or "public"
 
         # Mirror the connection-URI assembly used for the IO manager's
         # own read/write path so the broker advertises the same host
@@ -388,7 +424,7 @@ class SQLIOManager(MeshPublishable, IOManager):
         # The physical_uri layout below is what the cortex data client's
         # PostgreSQL / ClickHouse dispatchers parse — keep this format
         # in sync with those dispatchers if either side changes.
-        return f"{source_type}://{host_port}/{schema or 'public'}/{table}"
+        return f"{source_type}://{host_port}/{schema}/{table}"
 
     def mesh_extra(self, asset_key_path: Sequence[str]) -> Dict[str, Any]:
         """Advertise ``mode`` and ``database``; never a credential.
@@ -463,3 +499,78 @@ class ConfigurableSQLIOManager(ConfigurableIOManagerFactory, ConfigureFromDict):
         from config because building that IO manager creates filesystems.
         """
         return self.create_io_manager(None).physical_coordinates(asset_key_path)
+
+
+_CONNECTION_FIELDS = ("host", "database", "username", "password")
+
+# The path a partitioned asset is written under is its partition key, a bare
+# name; the walk resolves this stand-in through the same resolver.
+_PARTITION_STAND_IN = "partition"
+
+
+def _target_only_config(resource: Any) -> Optional[SQLConfig]:
+    """The ``SQLConfig`` of a SQL io manager ``resource``, else None.
+
+    ``resource`` is either the factory (``Definitions(resources=...)``) or the
+    definition Dagster wraps it in (an asset's own ``resource_defs``), whose
+    config is kept as its default config. Connection settings are replaced by
+    placeholders: an ``EnvVar`` cannot be read at load, and no target depends
+    on them. Raises if a SQL io manager's config cannot be read.
+    """
+    placeholders = {name: "unused" for name in _CONNECTION_FIELDS}
+    if isinstance(resource, ConfigurableSQLIOManager):
+        return resource.config.model_copy(update=placeholders)
+    cls = getattr(resource, "_configurable_resource_cls", None)
+    if not (isinstance(cls, type) and issubclass(cls, ConfigurableSQLIOManager)):
+        return None
+    raw = dict(resource.config_schema.default_value["config"])
+    raw.update(placeholders)
+    return SQLConfig.model_validate(raw)
+
+
+def check_sql_targets(defs: dg.Definitions) -> None:
+    """Refuse, at load, every asset whose Postgres target resolves no schema.
+
+    Raises one ``SchemaNotResolved`` listing all of them. A partitioned asset
+    is written under its partition key, a bare name, so it needs ``schema:``.
+    """
+    resources = defs.resources or {}
+    managers: Dict[int, SQLIOManager] = {}
+    failures = []
+    for assets_def in defs.assets or []:
+        if not isinstance(assets_def, dg.AssetsDefinition):
+            continue
+        for key in sorted(assets_def.keys, key=lambda k: list(k.path)):
+            name = json.dumps(list(key.path))
+            try:
+                io_key = assets_def.get_io_manager_key_for_asset_key(key)
+            except Exception as exc:  # noqa: BLE001 - unmappable is a refusal
+                failures.append(f"asset {name}: no io manager key could be found ({exc}).")
+                continue
+            resource = assets_def.resource_defs.get(io_key, resources.get(io_key))
+            try:
+                config = _target_only_config(resource)
+            except Exception as exc:  # noqa: BLE001 - unreadable is a refusal
+                failures.append(
+                    f'asset {name}: the config of its SQL io manager "{io_key}" '
+                    # The type only: a validation error quotes its input, a password included.
+                    f"could not be read ({type(exc).__name__})."
+                )
+                continue
+            if config is None or not _is_postgres(config.protocol):
+                continue
+            path = [_PARTITION_STAND_IN] if assets_def.partitions_def is not None else key.path
+            try:
+                if id(resource) not in managers:
+                    managers[id(resource)] = SQLIOManager(config)
+                managers[id(resource)].resolve_target(path)
+                resolved = True
+            except SchemaNotResolved:
+                resolved = False
+            if not resolved:
+                failures.append(
+                    f'asset {name}: its Postgres io manager "{io_key}" names no schema. '
+                    'Add "schema: <name>" under that io manager\'s config.'
+                )
+    if failures:
+        raise SchemaNotResolved("\n".join(failures))
