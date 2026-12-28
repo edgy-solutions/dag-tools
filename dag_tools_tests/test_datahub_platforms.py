@@ -228,7 +228,7 @@ def _declared_and_advertised():
         factory = ConfigurableSQLIOManager(
             config=SQLConfig(
                 protocol="postgres", host="h", port=5432,
-                database="db", username="u", password="p",
+                database="db", username="u", password="p", schema="public",
             )
         )
         captured = {}

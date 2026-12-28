@@ -161,6 +161,14 @@ def check_stage_names(tree: Any) -> None:
     _job_names(tree)
 
 
+def _check_sql_targets(defs: dg.Definitions) -> None:
+    try:  # without the sql extra no SQL io manager can be among the resources
+        from dag_tools.io_managers.sql import check_sql_targets
+    except ImportError:
+        return
+    check_sql_targets(defs)
+
+
 def _load() -> dg.Definitions:
     if not hasattr(dg, "load_from_defs_folder") or not hasattr(dg, "ComponentTree"):
         raise ValueError(_NEEDS_1_11.format(version=dg.__version__))
@@ -176,7 +184,9 @@ def _load() -> dg.Definitions:
             f"([tool.dg.project] with root_module) there or above it: {error}"
         ) from error
     check_stage_names(tree)
-    return tree.build_defs()
+    defs = tree.build_defs()
+    _check_sql_targets(defs)
+    return defs
 
 
 if hasattr(dg, "definitions"):
