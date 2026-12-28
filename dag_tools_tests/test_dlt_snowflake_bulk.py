@@ -824,21 +824,46 @@ def test_the_last_file_need_not_hold_the_maximum_for_the_stored_cursor_to_be_rig
     assert stored_cursor(unit) == date(2020, 3, 10)
 
 
-def test_stored_dlt_columns_are_neither_selected_nor_reordered_by_an_unload(
+@pytest.mark.parametrize(
+    "setting, column",
+    [
+        ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID", "_dlt_load_id"),
+        ("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_ID", "_dlt_id"),
+    ],
+)
+def test_an_unload_into_a_table_with_a_stored_not_null_dlt_column_is_refused_before_any_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World, setting: str, column: str
+) -> None:
+    # a table first loaded with the normalizer on stores that _dlt_ column NOT NULL
+    monkeypatch.setenv(setting, "true")
+    unit = run(tmp_path, pipeline_attrs(CURSOR, **MERGE))
+    monkeypatch.delenv(setting)
+    stored = unit.pipeline.default_schema.tables["orders"]["columns"]
+    assert stored[column].get("nullable") is False
+    before = dlt_columns_of(unit)
+    world.calls.clear()
+    text = failure(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
+    assert "'orders'" in text and repr(column) in text and "NOT NULL" in text, text
+    assert "transport: arrow" in text, text
+    assert world.calls == []
+    assert dlt_columns_of(unit) == before
+    assert query(tmp_path, "select count(*) from raw.orders") == [(len(ROWS),)]
+
+
+def test_stored_nullable_dlt_columns_are_neither_selected_nor_reordered_by_an_unload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
 ) -> None:
-    # a table first loaded with the normalizer on carries _dlt_ columns in its stored schema
-    monkeypatch.setenv("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID", "true")
-    unit = run(tmp_path, pipeline_attrs(CURSOR, **MERGE))
-    monkeypatch.delenv("NORMALIZE__PARQUET_NORMALIZER__ADD_DLT_LOAD_ID")
-    stored = unit.pipeline.default_schema.tables["orders"]["columns"]
-    assert any(n.startswith("_dlt_") for n in stored)
+    run(tmp_path, pipeline_attrs(CURSOR, **MERGE))
+    real = bulk._stored_table_columns
+
+    def with_a_nullable_dlt_column_first(table: str) -> Dict[str, Dict[str, Any]]:
+        found = real(table)
+        assert found, "the first load stored the table"
+        return {"_dlt_load_id": {"name": "_dlt_load_id", "data_type": "text", "nullable": True}, **found}
+
+    monkeypatch.setattr(bulk, "_stored_table_columns", with_a_nullable_dlt_column_first)
     world.calls.clear()
-    # The load then fails: the imported file has no value for the stored NOT NULL _dlt_load_id.
-    # That limit is pinned here too; what the unload selects happens before it.
-    with pytest.raises(Exception) as failed:
-        run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
-    assert "_dlt_load_id" in repr(failed.value) or "_dlt_load_id" in str(failed.value.__cause__)
+    run(tmp_path, pipeline_attrs(UNLOAD, **MERGE))
     assert re.findall(r'AS "([^"]+)"', world.statements("COPY")[0]) == ["id", "note", "day"]
 
 

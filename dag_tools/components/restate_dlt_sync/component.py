@@ -28,11 +28,12 @@ from dagster_dlt import DagsterDltResource  # noqa: F401  (re-exported by consum
 from ..dlt_resource import dlt_resources
 from dag_tools.asset_wrappers.dlt_assets_parsing import create_dlt_assets
 from dag_tools.asset_wrappers.dlt_assets_factory import DltAssetGroupConfig, refuse_bulk_keys
-from dag_tools.asset_wrappers.source_kinds import resolve_source_kind
+from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
 
 from dag_tools.asset_wrappers.clickhouse_options import (
     check_clickhouse_blocks,
     collect_clickhouse_options,
+    refuse_replacing_merge_tree_loads,
 )
 from .config import ControlTableSpec, MeiTableSpec, TableSpec
 from dag_tools.asset_wrappers.dlt_assets_factory import heal_exclusions
@@ -512,6 +513,11 @@ class RestateDltSyncComponent(Component, Resolvable, Model):
             )
             if clickhouse_options:
                 pipeline_attrs["clickhouse_options"] = clickhouse_options
+            refuse_replacing_merge_tree_loads(
+                pipeline_key, clickhouse_options, pipeline_attrs["hints"],
+                (pipeline_attrs.get("pipeline_kwargs") or {}).get("write_disposition"),
+                kind is LEGACY and self.source_config.get("drivername") != "filesystem",
+            )
 
             pydantic_config = DltAssetGroupConfig(
                 name=pipeline_attrs.pop("name", pipeline_key),

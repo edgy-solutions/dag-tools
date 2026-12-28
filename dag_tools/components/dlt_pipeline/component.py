@@ -20,6 +20,7 @@ from dag_tools.asset_wrappers.dlt_assets_factory import (
 from dag_tools.asset_wrappers.clickhouse_options import (
     check_clickhouse_blocks,
     collect_clickhouse_options,
+    refuse_replacing_merge_tree_loads,
 )
 from dag_tools.asset_wrappers.row_filters import callback_for
 from dag_tools.asset_wrappers.source_kinds import LEGACY, resolve_source_kind
@@ -168,6 +169,11 @@ class DltPipelineComponent(Component, Resolvable, Model):
                 )
                 if incremental_settings:
                     pipeline_attrs["incremental_settings"] = incremental_settings
+                refuse_replacing_merge_tree_loads(
+                    pipeline_key, clickhouse_options, pipeline_attrs["hints"],
+                    (pipeline_attrs.get("pipeline_kwargs") or {}).get("write_disposition"),
+                    kind is LEGACY and resolved_source.get("drivername") != "filesystem",
+                )
             query_callback = callback_for(
                 pipeline_key, raw_row_filters, sources,
                 builds_sql_query=(

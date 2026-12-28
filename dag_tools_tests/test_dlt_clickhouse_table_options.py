@@ -172,6 +172,25 @@ def test_a_low_cardinality_hint_on_a_non_text_column_is_refused_by_the_client():
         _sql(_custom(), _resource(cols))
 
 
+def test_replacing_merge_tree_with_a_version_renders_the_version_argument():
+    resource = _applied(_opts(engine="replacing_merge_tree", version="event_date", sort=["region", "id"]))
+    sql = _sql(_custom(), resource)
+    assert "ENGINE = ReplacingMergeTree(`event_date`)" in sql
+    assert "ORDER BY (region, id)" in sql
+
+
+def test_replacing_merge_tree_without_a_version_has_no_argument():
+    sql = _sql(_custom(), _applied(_opts(engine="replacing_merge_tree", sort=["id"])))
+    assert "ENGINE = ReplacingMergeTree" in sql
+    assert "ReplacingMergeTree(" not in sql
+    assert "ORDER BY (id)" in sql
+
+
+def test_a_table_with_no_block_is_unchanged_by_the_replacing_support():
+    assert _sql(_stock(), _resource()) == _sql(_custom(), _resource())
+    assert "ReplacingMergeTree" not in _sql(_custom(), _resource())
+
+
 # --- the destination is the subclass only on request --------------------------------
 
 
@@ -202,15 +221,23 @@ def test_an_unknown_key_in_the_block_is_refused_naming_pipeline_table_and_field(
     assert "pipe" in msg and "events" in msg and "sorts" in msg
 
 
-@pytest.mark.parametrize("key", ["version", "replacing"])
-def test_version_is_an_unknown_key(key):
-    with pytest.raises(ValueError, match=key):
-        parse_clickhouse_block("pipe", "events", {key: "updated_at"})
+def test_replacing_is_an_unknown_key():
+    with pytest.raises(ValueError, match="replacing"):
+        parse_clickhouse_block("pipe", "events", {"replacing": "updated_at"})
 
 
-def test_replacing_merge_tree_is_an_unknown_engine():
-    with pytest.raises(ValueError, match="pipe.*events.*engine"):
-        parse_clickhouse_block("pipe", "events", {"engine": "replacing_merge_tree"})
+def test_version_without_the_replacing_engine_is_refused_at_parse_time():
+    for block in ({"version": "event_date"}, {"engine": "merge_tree", "version": "event_date"}):
+        with pytest.raises(ValueError) as e:
+            parse_clickhouse_block("pipe", "events", block)
+        msg = str(e.value)
+        assert "pipe" in msg and "events" in msg and "version" in msg and "replacing_merge_tree" in msg
+
+
+def test_replacing_merge_tree_parses_with_and_without_a_version():
+    assert parse_clickhouse_block("pipe", "events", {"engine": "replacing_merge_tree"}).version is None
+    opts = parse_clickhouse_block("pipe", "events", {"engine": "replacing_merge_tree", "version": "event_date"})
+    assert opts.version == "event_date"
 
 
 @pytest.mark.parametrize("block, field", [
@@ -239,6 +266,57 @@ def test_select_columns_that_drops_a_named_column_is_refused_at_load():
         co.collect_clickhouse_options("pipe", spec, {"events": ["id"]})
     out = co.collect_clickhouse_options("pipe", spec, {"events": ["id", "region"]})
     assert set(out) == {"events"}
+
+
+def test_select_columns_that_drops_the_version_column_is_refused_at_load():
+    spec = {"events": TableSpec(
+        primary_key="id", clickhouse=_opts(engine="replacing_merge_tree", version="event_date"),
+    )}
+    with pytest.raises(ValueError, match="pipe.*events.*version.*event_date"):
+        co.collect_clickhouse_options("pipe", spec, {"events": ["id"]})
+    assert set(co.collect_clickhouse_options("pipe", spec, {"events": ["id", "event_date"]})) == {"events"}
+
+
+def _rmt(**kw):
+    return {"events": _opts(engine="replacing_merge_tree", **kw)}
+
+
+@pytest.mark.parametrize("disposition", ["merge", "replace", {"disposition": "merge", "strategy": "scd2"}])
+def test_replacing_merge_tree_on_a_table_that_does_not_append_is_refused(disposition):
+    hints = {"events": {"write_disposition": disposition, "incremental": {"cursor_path": "id"}}}
+    with pytest.raises(ValueError) as e:
+        co.refuse_replacing_merge_tree_loads("pipe", _rmt(), hints, None, True)
+    msg = str(e.value)
+    assert "pipe" in msg and "events" in msg and "replacing_merge_tree" in msg and "append" in msg
+
+
+def test_a_pipeline_level_merge_disposition_is_refused_too():
+    hints = {"events": {"incremental": {"cursor_path": "id"}}}
+    with pytest.raises(ValueError, match="pipe.*events.*'merge'"):
+        co.refuse_replacing_merge_tree_loads("pipe", _rmt(), hints, "merge", True)
+    # a table hint beats the pipeline's disposition
+    hints["events"]["write_disposition"] = "append"
+    co.refuse_replacing_merge_tree_loads("pipe", _rmt(), hints, "merge", True)
+
+
+def test_replacing_merge_tree_on_a_sql_table_with_no_cursor_is_refused():
+    with pytest.raises(ValueError) as e:
+        co.refuse_replacing_merge_tree_loads("pipe", _rmt(), {"events": {"primary_key": "id"}}, None, True)
+    msg = str(e.value)
+    assert "pipe" in msg and "events" in msg and "cursor" in msg and "load: window" in msg
+    # a file source is not replaced by build_dlt_source
+    co.refuse_replacing_merge_tree_loads("pipe", _rmt(), {"events": {"primary_key": "id"}}, None, False)
+
+
+def test_replacing_merge_tree_with_append_and_a_cursor_is_accepted():
+    hints = {"events": {"incremental": {"cursor_path": "id"}}}
+    co.refuse_replacing_merge_tree_loads("pipe", _rmt(), hints, None, True)
+    co.refuse_replacing_merge_tree_loads("pipe", _rmt(), hints, "append", True)
+
+
+def test_other_engines_are_not_checked_for_disposition():
+    options = {"events": _opts(engine="merge_tree")}
+    co.refuse_replacing_merge_tree_loads("pipe", options, {"events": {"write_disposition": "merge"}}, None, True)
 
 
 def test_a_table_with_no_block_collects_nothing():
@@ -366,6 +444,43 @@ def test_no_block_means_no_destination_is_asked(caplog):
     co.prepare_clickhouse_run("pipe", Boom(), {}, {})
 
 
+def _columns(**types):
+    return {"events": {"id": "bigint", "event_date": "date", "updated_at": "timestamp", **types}}
+
+
+def test_a_version_column_the_source_does_not_have_is_refused():
+    with pytest.raises(ValueError, match="pipe.*events.*version.*'nope'"):
+        co.check_reflected_columns("pipe", _columns(), _rmt(version="nope"))
+
+
+@pytest.mark.parametrize("column, type_name", [("id", "bigint"), ("note", "text")])
+def test_a_version_column_that_is_not_a_date_or_timestamp_is_refused(column, type_name):
+    with pytest.raises(ValueError) as e:
+        co.check_reflected_columns("pipe", _columns(note="text"), _rmt(version=column))
+    msg = str(e.value)
+    assert "pipe" in msg and "events" in msg and column in msg and type_name in msg
+    assert "date" in msg and "timestamp" in msg
+
+
+@pytest.mark.parametrize("column", ["event_date", "updated_at"])
+def test_a_date_or_timestamp_version_column_passes(column):
+    co.check_reflected_columns("pipe", _columns(), _rmt(version=column))
+
+
+def test_reflection_names_temporal_columns_date_and_timestamp(tmp_path):
+    from dlt.sources.credentials import ConnectionStringCredentials
+
+    path = tmp_path / "t.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE events (id INTEGER, d DATE, ts TIMESTAMP, dt DATETIME, note TEXT)")
+    conn.commit()
+    conn.close()
+    cols = co.reflect_sql_columns(ConnectionStringCredentials(f"sqlite:///{path.as_posix()}"), None, ["events"])
+    assert cols["events"]["d"] == "date"
+    assert cols["events"]["ts"] == "timestamp" and cols["events"]["dt"] == "timestamp"
+    assert cols["events"]["note"] == "text"
+
+
 # --- the YAML loads through the component ----------------------------------------------
 
 
@@ -397,6 +512,48 @@ def test_the_component_refuses_a_block_on_a_duckdb_destination(tmp_path, monkeyp
         load_component(tmp_path, monkeypatch, pipelines=_pipelines(sort=["id"]))
     assert "pipeline 'alpha': table_config.widgets.clickhouse is set" in _chain(e.value)
     assert "'duckdb'" in _chain(e.value)
+
+
+def _rmt_pipelines(table_config, **extra):
+    return {"p": {
+        "name": "alpha", "dest_schema": "raw", "sources": ["widgets"],
+        "table_config": {"widgets": table_config}, **extra,
+    }}
+
+
+def test_the_component_refuses_replacing_merge_tree_on_a_sql_table_with_no_cursor(tmp_path, monkeypatch):
+    block = {"engine": "replacing_merge_tree"}
+    with pytest.raises(Exception) as e:
+        load_component(
+            tmp_path, monkeypatch, extra_attrs={"dest_config": {**CH_DEST}},
+            pipelines=_rmt_pipelines({"primary_key": "id", "clickhouse": block}),
+        )
+    msg = _chain(e.value)
+    assert "pipeline 'p'" in msg and "table_config.widgets.clickhouse" in msg and "no cursor" in msg
+
+
+def test_the_component_refuses_replacing_merge_tree_with_a_merge_hint(tmp_path, monkeypatch):
+    block = {"engine": "replacing_merge_tree"}
+    with pytest.raises(Exception) as e:
+        load_component(
+            tmp_path, monkeypatch, extra_attrs={"dest_config": {**CH_DEST}},
+            pipelines=_rmt_pipelines(
+                {"primary_key": "id", "cursor": "id", "clickhouse": block},
+                hints={"widgets": {"write_disposition": "merge"}},
+            ),
+        )
+    assert "'merge'" in _chain(e.value) and "table_config.widgets.clickhouse" in _chain(e.value)
+
+
+def test_the_component_accepts_replacing_merge_tree_with_load_window(tmp_path, monkeypatch):
+    defs = load_component(
+        tmp_path, monkeypatch, extra_attrs={"dest_config": {**CH_DEST}},
+        pipelines=_rmt_pipelines({
+            "primary_key": "id", "cursor": "id", "load": "window", "window_delete": "mutation",
+            "clickhouse": {"engine": "replacing_merge_tree", "version": "id"},
+        }),
+    )
+    assert list(defs.assets)
 
 
 def test_the_component_refuses_an_unknown_key_in_the_block(tmp_path, monkeypatch):
@@ -560,7 +717,7 @@ def test_a_block_on_another_source_kind_is_refused_at_load(tmp_path, monkeypatch
     assert "this source kind does not apply ClickHouse table options" in chain
 
 
-def _restate(tmp_path, monkeypatch, block):
+def _restate(tmp_path, monkeypatch, block, pipelines=None):
     from dag_tools.components.restate_dlt_sync import component as restate
 
     seen = []
@@ -579,7 +736,7 @@ def _restate(tmp_path, monkeypatch, block):
         },
         dest_config={**CH_DEST},
         restate_endpoint="http://restate.invalid/ack/send",
-        pipelines={"p": {
+        pipelines=pipelines or {"p": {
             "dest_schema": "raw", "sources": ["widgets"],
             "table_config": {"widgets": {"primary_key": "id", "clickhouse": block}},
         }},
@@ -597,7 +754,7 @@ def test_the_restate_component_carries_the_options_to_the_asset_group(tmp_path, 
     assert config.clickhouse_options["widgets"].sort == ["id"]
 
 
-def _dev_runnables(tmp_path, block):
+def _dev_runnables(tmp_path, block, pipelines=None):
     import json
 
     from dag_tools.dlt_dev import build_runnables_from_defs
@@ -611,7 +768,7 @@ def _dev_runnables(tmp_path, block):
                 "credentials": f"sqlite:///{db.database}", "database": "main", "schema": "main",
             },
             "dest_config": {**CH_DEST},
-            "pipelines": _pipelines(**block),
+            "pipelines": pipelines or _pipelines(**block),
         },
     }
     path = tmp_path / "defs.yaml"
@@ -664,3 +821,25 @@ def test_a_file_source_runs_with_a_block_and_no_sql_reflection(tmp_path, monkeyp
     monkeypatch.setattr(runnable.pipeline, "run", lambda *a, **k: loads.append(a))
     runnable.run()
     assert len(loads) == 1
+
+
+def _rmt_merge_pipelines():
+    return _rmt_pipelines(
+        {"primary_key": "id", "cursor": "id", "clickhouse": {"engine": "replacing_merge_tree"}},
+        hints={"widgets": {"write_disposition": "merge"}},
+    )
+
+
+def test_the_restate_component_refuses_replacing_merge_tree_with_a_merge_hint(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="pipeline 'p': table_config.widgets.clickhouse.*'merge'"):
+        _restate(tmp_path, monkeypatch, {}, pipelines=_rmt_merge_pipelines())
+
+
+def test_the_dev_loader_refuses_replacing_merge_tree_with_a_merge_hint(tmp_path):
+    with pytest.raises(ValueError, match="pipeline 'p': table_config.widgets.clickhouse.*'merge'"):
+        _dev_runnables(tmp_path, {}, pipelines=_rmt_merge_pipelines())
+
+
+def test_a_blank_version_is_refused_at_parse_time():
+    with pytest.raises(ValueError, match="pipe.*events.*version is empty"):
+        parse_clickhouse_block("pipe", "events", {"engine": "replacing_merge_tree", "version": "  "})
