@@ -10,7 +10,49 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## Unreleased
+## 0.27.0 — 2026-12-28
+
+Cut at `b97f946`, the merge of #259. It carries everything merged since `v0.26.0`: #230, #232, #233, #235, #236,
+#237, #239, #241, #244, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258 and #259.
+
+**Who is affected:**
+
+- **Everyone on dlt below 1.32.0** (#236). The dlt floor is now 1.32.0. **What to do:** upgrade dlt before or with this
+  release. The lock records dlt 1.33.0.
+- **Anyone installing the `orchestrator` extra** (#239, #241). `dagster-embedded-elt` is no longer in it, and the lock
+  records dagster 1.13.31. **What to do:** a code location that imports `dagster_embedded_elt` itself must depend on it
+  directly; dag-tools no longer does.
+- **Postgres `SQLIOManager` users with no `schema:`** (#259, behaviour change). Loading the definitions now refuses an
+  asset whose Postgres target resolves no schema, and nothing is advertised, written or minted in an implicit `public`.
+  **What to do:** add `schema:` to each Postgres io manager's config, or load the definitions with this version and read
+  the error, which names the asset and the line to add. A deployment that builds its own `Definitions` is checked at
+  load only if it calls `check_sql_targets(defs)`; otherwise the refusal comes at the first write.
+- **Domain broker deployments minting Postgres tickets** (#258, #259, behaviour change). A ticket with no `database`
+  is refused (`no_database_coordinate`), and one whose scope names no schema is refused (`no_schema_coordinate`), both
+  HTTP 500 before connecting. Before, they minted in the `postgres` database and the `public` schema.
+- **Anyone reading `SQLIOManager.physical_coordinates()` directly** (#256). It no longer returns `credentials`; its keys
+  are now exactly `source_type`, `physical_uri`, `mode` (`mint-role`) and `database`, and a host's userinfo is no
+  longer advertised. A ticket resolved through the broker differs only in `mode`, and in `physical_uri` where the host
+  carried userinfo.
+- **dlt SQL tables with a `cursor` that append** (#252, behaviour change). They are no longer replaced in full on every
+  run; they append from the stored cursor. **What to do:** nothing to turn on. A table that should hold one row per key
+  sets `write_disposition: merge` (see "cursor tables are no longer replaced on every run" below).
+- **dlt SQL tables with `select_columns`** (#232, #233). The source SELECT is narrowed to the listed columns, and a list
+  that leaves out a primary key, merge key or cursor stops the pipeline before loading.
+- **Opt-in, unchanged unless set:** `lookback_days`, `cursor_cap`, `load` and `window_delete` on SQL tables (#230); the
+  `snowflake_bulk` source kind (#250, #255); `table_config.<table>.clickhouse` table options, `replacing_merge_tree`
+  included (#235, #257).
+- **Tests and CI only, nothing shipped changes:** #237, #244, #249, #251, #253 and #254.
+
+**Not verified by anyone:**
+
+- Against a real ClickHouse server: the window delete in both styles, the lightweight version gate and the ClickHouse
+  table options (#230, #235, #257).
+- Against a real Snowflake account: the `snowflake_bulk` kind and its unload refusal (#250, #255).
+- Against a real Oracle, MSSQL or Snowflake server: `lookback_days` on an Oracle DATE column, the cap, the adapter on
+  the MSSQL source kind, the `select_columns` push-down and its key check (#230, #232, #233).
+- Image builds and the dbt-to-DataHub test: verified in CI only.
+
 
 ### Summary
 
