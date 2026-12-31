@@ -169,10 +169,13 @@ def test_a_missing_file_grants_nothing_even_for_a_service_it_once_listed(listed,
 
 
 def test_a_directory_in_place_of_the_file_grants_nothing_with_an_error(monkeypatch, tmp_path, said):
-    monkeypatch.setenv(delegates.FILE_ENV, str(tmp_path))
+    unreadable = tmp_path / "harbour-unreadable"
+    unreadable.mkdir()
+    monkeypatch.setenv(delegates.FILE_ENV, str(unreadable))
     assert delegates.is_gateway_delegate("svc:quay-reader", AUTHORIZE) is False
     (line,) = said(logging.ERROR)
     assert delegates.UNREADABLE in line
+    assert str(unreadable) not in line and "harbour-unreadable" not in line
 
 
 MALFORMED = {
