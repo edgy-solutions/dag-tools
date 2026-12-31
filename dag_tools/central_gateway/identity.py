@@ -78,6 +78,11 @@ try:
 except ImportError:  # pragma: no cover - exercised only by the flattened container layout
     import refusal_gauge  # type: ignore[no-redef]  # flat /app layout — the deployed image
 
+try:
+    from . import delegates  # package layout — the test suite
+except ImportError:  # pragma: no cover - exercised only by the flattened container layout
+    import delegates  # type: ignore[no-redef]  # flat /app layout — the deployed image
+
 logger = logging.getLogger(__name__)
 _PKG_LOGGER = logging.getLogger("dag_tools.central_gateway")
 
@@ -277,25 +282,18 @@ def _algorithms() -> List[str]:
     return [a.strip() for a in os.getenv("GATEWAY_JWT_ALGORITHMS", "RS256").split(",") if a.strip()]
 
 
-_rail_warned = False
-
-
 def is_delegate(service: str, route: str) -> bool:
     """THE SEAM: does the policy rail list `service` as a delegate for `route`?
 
     Called per request, with the route, by `decide`. Any exception or unknown answer from a
-    seam is False (fail closed: refused as `not_a_delegate`). This default is a placeholder: the
-    rail reader is not wired yet, so it answers False for everyone and says so once, at ERROR.
-    Tests and the eventual reader replace this attribute (or pass `is_delegate=` to `decide`).
+    seam is False (fail closed: refused as `not_a_delegate`). This default asks the gateway's
+    reader of the committed delegate list (`delegates.is_gateway_delegate`): only the rows with
+    no door or `door: gateway`, the exact service and the exact route, and only a route that
+    `gateway_routes.json` marks `delegate_rows_may_name`. The file is named by
+    `GATEWAY_DELEGATES_FILE` and read per call; unset, missing or malformed, nobody is a
+    delegate. Tests may replace this attribute (or pass `is_delegate=` to `decide`).
     """
-    global _rail_warned
-    if not _rail_warned:
-        _rail_warned = True
-        logger.error(
-            "identity: the policy-rail delegate reader is not wired — no service is a delegate; "
-            "every service token naming a user is refused as not_a_delegate"
-        )
-    return False
+    return delegates.is_gateway_delegate(service, route)
 
 
 def _delegate_answer(seam, service: str, route: str) -> bool:

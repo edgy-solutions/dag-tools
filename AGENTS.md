@@ -27,7 +27,7 @@ docs/agents/, one file per area, and add one line to the index below.
   equivalence classes, qualification manifest (§4h, §4g, §4f, §4e, §4d).
 - docs/agents/qual-registry.md — survey, qualification registry, inventory contract (§4c, §4b, §4a).
 - docs/agents/gateway.md — refusal reasons and counts, the image's signature support,
-  internal doors, the listing door, the EV refusal fixture (§4o-1, §4o-2, §4o-4, §4o-6, §4k-1).
+  internal doors, the listing door, the delegate reader, the EV refusal fixture (§4o-1, §4o-2, §4o-4, §4o-6, §4o-7, §4k-1).
 - docs/agents/broker.md — ticket identity, unminted posture, as-of readers (§4o, §4o-3, §4o-5).
 - docs/agents/release-images.md — build-containers.yml, image record, chart on the release (§8).
 - docs/agents/restate.md — durable state machines, double-writes, worker deployment (§3, §4).
