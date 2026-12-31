@@ -10,10 +10,10 @@ Downstream repositories depend on this library, so every entry says whether it c
 existing signature, export or default. Where a default changed, the old behaviour and how to get
 it back are named.
 
-## 0.27.0 — 2026-12-28
+## 0.27.0 — 2026-12-31
 
-Cut at `b97f946`, the merge of #259. It carries everything merged since `v0.26.0`: #230, #232, #233, #235, #236,
-#237, #239, #241, #244, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258 and #259.
+Cut at `0edca0c`, the merge of #260. It carries everything merged since `v0.26.0`: #230, #232, #233, #235, #236,
+#237, #239, #241, #244, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258, #259 and #260.
 
 **Who is affected:**
 
@@ -30,6 +30,12 @@ Cut at `b97f946`, the merge of #259. It carries everything merged since `v0.26.0
 - **Domain broker deployments minting Postgres tickets** (#258, #259, behaviour change). A ticket with no `database`
   is refused (`no_database_coordinate`), and one whose scope names no schema is refused (`no_schema_coordinate`), both
   HTTP 500 before connecting. Before, they minted in the `postgres` database and the `public` schema.
+- **Central gateways under `enforce` that set `GATEWAY_DELEGATES_FILE`** (#260, behaviour change). A verified service
+  token may now name a person on a route where the committed delegate list has a gateway row (no `door`, or
+  `door: gateway`) for that exact service and route, and the route is marked `delegate_rows_may_name`. Before, every
+  such request was refused `not_a_delegate`. **What to do:** read the gateway rows of the file the setting names; those
+  are the grants. With the setting unset, or the file missing or malformed, no service is a delegate, as before. The
+  gateway image now installs `pyyaml`.
 - **Anyone reading `SQLIOManager.physical_coordinates()` directly** (#256). It no longer returns `credentials`; its keys
   are now exactly `source_type`, `physical_uri`, `mode` (`mint-role`) and `database`, and a host's userinfo is no
   longer advertised. A ticket resolved through the broker differs only in `mode`, and in `physical_uri` where the host
@@ -51,6 +57,8 @@ Cut at `b97f946`, the merge of #259. It carries everything merged since `v0.26.0
 - Against a real Snowflake account: the `snowflake_bulk` kind and its unload refusal (#250, #255).
 - Against a real Oracle, MSSQL or Snowflake server: `lookback_days` on an Oracle DATE column, the cap, the adapter on
   the MSSQL source kind, the `select_columns` push-down and its key check (#230, #232, #233).
+- The delegate reader in a running gateway image (#260): the image builds in CI, but nothing yet starts it and asks
+  the seam. The chart mount of the list comes later, outside this repository.
 - Image builds and the dbt-to-DataHub test: verified in CI only.
 
 
