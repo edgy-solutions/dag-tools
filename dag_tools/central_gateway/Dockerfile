@@ -29,6 +29,7 @@ RUN uv pip install --system \
     httpx \
     pydantic \
     redis \
+    pyyaml \
     'pyjwt[crypto]'
 
 # Copy application code

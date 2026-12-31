@@ -39,6 +39,7 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from dag_tools.central_gateway import delegates  # noqa: E402
 from dag_tools.central_gateway import identity  # noqa: E402
 from dag_tools.central_gateway import main as gateway  # noqa: E402
 
@@ -89,9 +90,10 @@ def clean_env(monkeypatch):
         "GATEWAY_IDENTITY_POSTURE", "GATEWAY_JWT_ISSUER", "GATEWAY_JWT_ISSUERS",
         "GATEWAY_JWT_AUDIENCE", "GATEWAY_JWT_AUDIENCES", "GATEWAY_JWKS_URL",
         "GATEWAY_JWT_PUBLIC_KEY", "KEYCLOAK_PUBLIC_KEY", "GATEWAY_JWT_ALGORITHMS",
-        "USER_ENTITLEMENT_CLAIM",
+        "USER_ENTITLEMENT_CLAIM", "GATEWAY_DELEGATES_FILE",
     ):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(delegates, "_last_report", None)
     monkeypatch.setattr(identity, "_unconfigured_said", None)
     monkeypatch.setattr(identity, "_jwks_client", None)
     monkeypatch.setattr(identity, "_jwks_client_url", None)
@@ -413,19 +415,27 @@ def test_an_unknown_posture_is_enforce_and_logged_at_error(monkeypatch, caplog):
     assert [r for r in caplog.records if r.levelno == logging.ERROR]
 
 
-def test_the_default_seam_is_false_and_says_once_that_the_rail_is_not_wired(monkeypatch, caplog):
-    monkeypatch.setattr(identity, "_rail_warned", False)
-    with caplog.at_level(logging.ERROR):
+def test_with_no_delegate_file_set_the_default_seam_is_false_and_says_so_once(caplog):
+    with caplog.at_level(logging.WARNING):
         assert identity.is_delegate("svc:etl", ROUTE) is False
         assert identity.is_delegate("svc:etl", ROUTE) is False
-    errs = [r for r in caplog.records if r.levelno == logging.ERROR and "not wired" in r.getMessage()]
-    assert len(errs) == 1
+    said = [r for r in caplog.records if "GATEWAY_DELEGATES_FILE" in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.WARNING
 
 
-def test_with_the_default_seam_a_service_naming_a_user_is_refused(enforce, monkeypatch):
+def test_with_the_default_seam_and_no_file_a_service_naming_a_user_is_refused(enforce, monkeypatch):
     monkeypatch.setattr(identity, "is_delegate", _DEFAULT_SEAM)
     d = identity.decide(svc_tok(), "alice@example.com", None, ROUTE)
     assert d.refused == "not_a_delegate"
+
+
+def test_with_the_default_seam_a_gateway_row_lets_the_service_name_a_user(enforce, monkeypatch, tmp_path):
+    listed = tmp_path / "gateway_delegates.yaml"
+    listed.write_text(f"gateway_delegates:\n  - service: svc:etl\n    routes: [{ROUTE}]\n")
+    monkeypatch.setenv("GATEWAY_DELEGATES_FILE", str(listed))
+    monkeypatch.setattr(identity, "is_delegate", _DEFAULT_SEAM)
+    d = identity.decide(svc_tok(), "alice@example.com", None, ROUTE)
+    assert (d.refused, d.subject, d.via) == (None, "alice@example.com", "svc:etl")
 
 
 def test_the_seam_is_called_per_request_with_the_service_and_the_ROUTE(enforce, world, http, monkeypatch):
