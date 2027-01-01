@@ -156,6 +156,13 @@ existing changes; every addition is listed in the Summary above.
 - Tests and CI only: the DataHub characterization gains a `clickhouse` job. ClickHouse is the only server: dag-tools writes two assets (one with a three-segment, mixed-case key) through its SQL IO manager with the `clickhousedb` protocol, the lineage component's sensor publishes, and only DataHub's ClickHouse recipe runs, one row per setting, each rolled back. The tables are created by the test, because `to_sql` cannot create a ClickHouse table. The first recordings show the two never join: dag-tools publishes the assets under `dagster` only (no `clickhouse` URN, as `clickhousedb` is not a mapped dialect), the recipe under `clickhouse`. On the compat-floor Dagster the lineage component does not load from a component.yaml (pydantic refuses a default with a `default_factory`); the new harness test skips on that error. No signature, export or default changed; no URN or publication code changed.
 - Tests and docs only: `test_broker_env_gap.py` records that with `DatahubLineageComponent`'s `env:` set, the catalog's URN takes that environment while the broker's `physical_urn_for` still derives PROD (the ADR-0002 gap). The `env` row in `docs/arch/components/datahub-lineage.md` says so. No signature, export or default changed; no URN code changed.
 - Tests and CI only: the DataHub characterization gains an `s3` job: SeaweedFS (not MinIO) holds two parquet folders, the dlt filesystem source loads them into ClickHouse, then dbt and the lineage sensor as in the postgres job, and DataHub's `s3` recipe runs over the same bucket row by row; the recipe venv gains the `s3` plugin. The first recordings show the two never join: dag-tools names the source `s3,<database>.<schema>/<table>` with no bucket, the recipe `s3,<bucket>/<path>`. No signature, export or default changed.
+- Tests and docs only: `test_datahub_lineage_findings.py` records four lineage findings as strict expected failures,
+  read from the characterization recordings: a dbt model or mixed-case dlt table published on the dagster platform
+  beside its physical one; dbt models with no physical URN from the sensor; an edge that dead-ends where dlt's
+  `landing___dock_shifts` meets the sensor's `landing___dockshifts`; and the SQL IO manager's ClickHouse assets on the
+  dagster platform only. Each states what is published today and what a reader of the lineage would expect. Summary:
+  `docs/datahub-lineage-findings.md`. The DataHub publication and URN code is unchanged. No signature, export or
+  default changed.
 
 ### Changed
 
